@@ -10,7 +10,7 @@ because one test split of 86 records says little about how good the model really
 Target = the dataset's own label (ILPD 'Dataset': 1 = liver patient, 2 = not).
 It never uses MediScan's LOW/WITHIN/HIGH flags.
 
-Usage (from project root):
+Usage (from project root, after `pip install -r ml_pipelines/requirements.txt`):
   backend\\.venv\\Scripts\\python ml_pipelines\\random_forest\\train_rf.py
 It uses ml_pipelines/data/ilpd.csv (or the file given with --data). If that is missing, it falls back to
 synthetic demo data, and the app labels the model as synthetic.
@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -36,6 +37,9 @@ from sklearn.pipeline import Pipeline
 
 HERE = Path(__file__).resolve().parent
 ROOT_ML = HERE.parent
+sys.path.insert(0, str(ROOT_ML))
+from export_for_app import export_forest  # noqa: E402
+
 RAW_COLUMNS = ["Age", "Gender", "Total_Bilirubin", "Direct_Bilirubin", "Alkaline_Phosphotase",
                "Alamine_Aminotransferase", "Aspartate_Aminotransferase", "Total_Protiens", "Albumin",
                "Albumin_and_Globulin_Ratio", "Dataset"]
@@ -163,11 +167,11 @@ def main() -> None:
                    "cross_validation": cross_validation(X[selected], y, best), "best_params": best,
                    "split": {"train": len(X_train), "validation": len(X_val), "test": len(X_test)},
                    "cleaning": clean_report}
-    joblib.dump({"pipeline": final, "selected_features": selected, "feature_importance": fi,
-                 "metrics": all_metrics, "trained_on": trained_on,
-                 "trained_at": datetime.now(timezone.utc).isoformat(),
-                 "target": "ILPD Dataset label (1 = liver patient class, 0 = non-patient class)"},
-                out / "rf_model.joblib")
+    model = {"pipeline": final, "selected_features": selected, "feature_importance": fi,
+             "metrics": all_metrics, "trained_on": trained_on,
+             "trained_at": datetime.now(timezone.utc).isoformat(),
+             "target": "ILPD Dataset label (1 = liver patient class, 0 = non-patient class)"}
+    joblib.dump(model, out / "rf_model.joblib")
     (out / "rf_metrics.json").write_text(json.dumps({"trained_on": trained_on, **all_metrics,
                                                      "feature_importance": fi}, indent=2))
     print("\nHeld-out TEST metrics:")
@@ -175,7 +179,8 @@ def main() -> None:
         print(f"  {k:10s} {test_metrics[k]}")
     print(f"  confusion  {test_metrics['confusion_matrix']}  (rows=true, cols=pred; [non, patient])")
     print(f"  5x5 cross-validation: {json.dumps(all_metrics['cross_validation'])}")
-    print(f"\nSaved model -> {out / 'rf_model.joblib'}")
+    print()
+    export_forest(model)
 
 
 if __name__ == "__main__":

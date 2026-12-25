@@ -68,10 +68,10 @@ def run_imaging_pipeline(modality: Modality, files: list[tuple[str, bytes]],
 
     warnings = list(pre.warnings)
     if model.status == "demo_baseline":
-        warnings.insert(0, "DEMO MODE: no trained weights were found for this modality, so an untrained "
-                           "image-statistics heuristic produced this output. It is NOT a model prediction "
-                           "and has no clinical meaning. Train a model with ml_pipelines/imaging to enable it.")
-    warnings.append(f"Experimental / proposed component ({spec.dataset_context}). Not validated for clinical use.")
+        warnings.insert(0, "DEMO: there is no trained model for this type of scan yet, so a simple formula based on "
+                           "brightness gave this answer. It is not a model prediction and has no medical meaning.")
+    else:
+        warnings.append(f"Experimental model, trained on {spec.dataset_context}. Not validated for medical use.")
     if unfamiliar:
         warnings.append("Unfamiliar image: it looks different from every scan the model was trained on, so the "
                         "score cannot be trusted. Treat this output as inconclusive.")
@@ -121,8 +121,8 @@ def _highlight(model, pre: PreprocessedInput, per_slice, labels) -> tuple[Imagin
     target = labels[target_idx]
     pretty = target.replace("_", " ")
     if model.status == "demo_baseline":
-        note = (f"Shows which areas drove the DEMO heuristic's '{pretty}' score. It is not a trained model, "
-                "so this map has no clinical meaning.")
+        note = (f"The colours show which areas drove the demo formula's '{pretty}' score. It is not a trained model, "
+                "so they have no medical meaning.")
     else:
         note = (f"Warm areas are where hiding a patch lowered the model's '{pretty}' score the most. "
                 "This shows what the model reacted to, not a confirmed finding or lesion boundary.")

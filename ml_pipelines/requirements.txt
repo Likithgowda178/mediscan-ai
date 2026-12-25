@@ -1,0 +1,14 @@
+# Only for training the models again. The app itself does not need any of these.
+#   backend\.venv\Scripts\python -m pip install -r ml_pipelines\requirements.txt
+-r ../backend/requirements.txt
+scikit-learn==1.10.0
+pandas==3.1.2
+joblib==1.6.0
+
+# Ultrasound, CT and MRI models. A smaller, CPU-only PyTorch:
+#   pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0
+onnx>=1.20
+onnxscript>=0.5
+scipy==1.18.1
+nibabel>=5.3

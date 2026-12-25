@@ -14,7 +14,6 @@ from app.schemas.models import LoginIn, RegisterIn, TokenOut, UserOut
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 MAX_FAILED_LOGINS, LOCK_SECONDS = 5, 300
-_failed_logins: dict[str, list[float]] = {}   # email -> times of recent wrong passwords
 
 
 def _public(user: dict) -> UserOut:
@@ -39,16 +38,17 @@ def register(body: RegisterIn, repo: Repository = Depends(get_repo)):
 
 @router.post("/login", response_model=TokenOut)
 def login(body: LoginIn, repo: Repository = Depends(get_repo)):
-    email, now = body.email.lower(), time.monotonic()
-    recent = [t for t in _failed_logins.get(email, []) if now - t < LOCK_SECONDS]
+    email, now = body.email.lower(), time.time()
+    recent = [t for t in repo.failed_logins(email) if now - t < LOCK_SECONDS]
     if len(recent) >= MAX_FAILED_LOGINS:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
                             "Too many wrong passwords. Please try again in 5 minutes.")
     user = repo.get_user_by_email(email)
     if not user or not verify_password(body.password, user["password_hash"]):
-        _failed_logins[email] = recent + [now]
+        repo.save_failed_logins(email, recent + [now])
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password.")
-    _failed_logins.pop(email, None)
+    if recent:
+        repo.save_failed_logins(email, [])
     return TokenOut(access_token=create_access_token(user["id"]), user=_public(user))
 
 

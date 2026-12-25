@@ -7,10 +7,12 @@ import hashlib
 import hmac
 import os
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
 import jwt
 
 from app.core.config import get_settings
+from app.db.repository import get_repository
 
 _ITERATIONS = 310_000
 
@@ -36,17 +38,22 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
+@lru_cache
+def _login_secret() -> str:
+    return get_settings().jwt_secret or get_repository().login_secret()
+
+
 def create_access_token(user_id: str) -> str:
     s = get_settings()
     now = datetime.now(timezone.utc)
     payload = {"sub": user_id, "iat": now, "exp": now + timedelta(minutes=s.jwt_expire_minutes)}
-    return jwt.encode(payload, s.jwt_secret, algorithm=s.jwt_algorithm)
+    return jwt.encode(payload, _login_secret(), algorithm=s.jwt_algorithm)
 
 
 def decode_access_token(token: str) -> str | None:
     s = get_settings()
     try:
-        payload = jwt.decode(token, s.jwt_secret, algorithms=[s.jwt_algorithm])
+        payload = jwt.decode(token, _login_secret(), algorithms=[s.jwt_algorithm])
         return payload.get("sub")
     except jwt.PyJWTError:
         return None

@@ -37,7 +37,8 @@ def run_lab_pipeline(pipeline: str, data: bytes, ext: str, sex: str | None) -> L
     results = validate_all(parsed, pipeline, sex, settings.ocr_min_confidence)
     warnings = list(doc.warnings)
     if any(r.flag.value == "MISSING" for r in results):
-        warnings.append("Some expected tests were not found; they are listed as MISSING (no values assumed).")
+        warnings.append("Some expected tests are not in this report. They are listed as not checked, and no value "
+                        "was assumed.")
     if any(r.flag.value in ("UNREADABLE", "UNSUPPORTED_UNIT") for r in results):
         warnings.append("Some values could not be read or use unsupported units; they were not flagged.")
 

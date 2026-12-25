@@ -80,7 +80,7 @@ def validate_row(p: ParsedRow, cfg: dict, sex: str | None, ocr_min_conf: float) 
     value = p.value * factor
     found |= dict(value=_r(value), unit=unit)
     if factor != 1:
-        found["conversion_note"] = f"Converted {p.raw_value} {p.raw_unit} -> {_r(value)} {unit} (x{factor:g})"
+        found["conversion_note"] = f"{p.raw_value} {p.raw_unit} × {factor:g} = {_r(value):g} {unit}"
     low_limit, high_limit = cfg["plausible"]
     if not low_limit <= value <= high_limit:
         return not_assessed(Flag.UNREADABLE, f"Value {_r(value)} {unit} is outside plausible bounds [{low_limit}, "

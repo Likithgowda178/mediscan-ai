@@ -1,11 +1,12 @@
 """Per-modality model interfaces for imaging Pipelines 3 (Ultrasound), 4 (CT) and 5 (MRI).
 
 Each modality has its OWN model (never shared weights):
-  * ultrasound -> ultrasound_cnn.pt   normal vs fatty liver (Byra et al. B-mode context)
-  * ct         -> ct_cnn.pt           EXPERIMENTAL slice-level lesion presence (LiTS context)
-  * mri        -> mri_cnn.pt          EXPERIMENTAL slice-level liver presence (CHAOS MR context)
+  * ultrasound -> ultrasound_cnn.onnx   normal vs fatty liver (Byra et al. B-mode context)
+  * ct         -> ct_cnn.onnx           EXPERIMENTAL slice-level lesion presence (LiTS context)
+  * mri        -> mri_cnn.onnx          EXPERIMENTAL slice-level liver presence (CHAOS MR context)
 
-If trained weights (and PyTorch) are missing, a clearly labelled *demo baseline*
+The models are trained with PyTorch and saved as ONNX files (ml_pipelines/export_for_app.py), which
+run without PyTorch. If a file is missing, a clearly labelled *demo baseline*
 heuristic runs instead so the end-to-end flow can be demonstrated. Its output is
 NOT a trained model prediction and is flagged as such everywhere it is shown.
 
@@ -16,6 +17,7 @@ slice uploaded as an ultrasound, for example) is rejected.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from dataclasses import dataclass
@@ -26,7 +28,6 @@ import numpy as np
 
 from app.core.config import get_settings
 from app.schemas.models import Modality
-from app.services.imaging.cnn import TORCH_AVAILABLE, build_model
 from app.services.imaging.preprocess import PreprocessedInput
 
 log = logging.getLogger(__name__)
@@ -43,14 +44,14 @@ class ModalitySpec:
 
 SPECS: dict[Modality, ModalitySpec] = {
     Modality.ULTRASOUND: ModalitySpec(
-        ("normal", "fatty_liver"), "ultrasound_cnn.pt", "Ultrasound CNN (normal vs fatty liver)",
-        "Byra et al. 2018 B-mode liver ultrasound (NAFLD) dataset structure", "single"),
+        ("normal", "fatty_liver"), "ultrasound_cnn.onnx", "Ultrasound CNN (normal vs fatty liver)",
+        "the Byra et al. 2018 liver ultrasound (NAFLD) dataset", "single"),
     Modality.CT: ModalitySpec(
-        ("no_lesion_detected", "lesion_suspected"), "ct_cnn.pt", "CT slice CNN (lesion presence) — experimental",
-        "LiTS (Liver Tumor Segmentation) challenge, slice-level labels derived from masks", "max"),
+        ("no_lesion_detected", "lesion_suspected"), "ct_cnn.onnx", "CT slice CNN (lesion presence)",
+        "the LiTS (Liver Tumor Segmentation) challenge, with slice labels derived from its masks", "max"),
     Modality.MRI: ModalitySpec(
-        ("liver_not_in_slice", "liver_in_slice"), "mri_cnn.pt", "MRI slice CNN (liver presence) — experimental",
-        "CHAOS MR (T1-DUAL / T2-SPIR), slice-level labels derived from liver masks", "mean"),
+        ("liver_not_in_slice", "liver_in_slice"), "mri_cnn.onnx", "MRI slice CNN (liver presence)",
+        "the CHAOS MR set (T1-DUAL / T2-SPIR), with slice labels derived from its liver masks", "mean"),
 }
 
 
@@ -66,38 +67,26 @@ class TrainedModel:
     status = "trained"
 
     def __init__(self, path: Path, spec: ModalitySpec):
-        import torch
+        import onnxruntime
 
-        ckpt = torch.load(path, map_location="cpu", weights_only=True)
-        self.labels = tuple(ckpt["class_labels"])
-        self.model = build_model(len(self.labels))
-        self.model.load_state_dict(ckpt["state_dict"])
-        self.model.eval().to(memory_format=torch.channels_last)   # same result, faster on a CPU
-        self.familiar = ckpt.get("familiar")   # feature mean, std and largest training distance
+        self.session = onnxruntime.InferenceSession(path, providers=["CPUExecutionProvider"])
+        about = self.session.get_modelmeta().custom_metadata_map
+        self.labels = tuple(json.loads(about["class_labels"]))
+        self.familiar = json.loads(about["familiar"])   # feature mean, std and largest training distance
         self.name = f"{spec.display_name} [{path.name}]"
 
-    @staticmethod
-    def _tensor(slices: list[np.ndarray]):
-        import torch
-
-        x = torch.from_numpy(np.stack(slices)[:, None].astype(np.float32))
-        return x.to(memory_format=torch.channels_last)
+    def _run(self, slices: list[np.ndarray], output: str) -> np.ndarray:
+        return self.session.run([output], {"images": np.stack(slices)[:, None].astype(np.float32)})[0]
 
     def predict_slices(self, pre: PreprocessedInput) -> np.ndarray:
-        import torch
-
-        with torch.inference_mode():
-            return torch.softmax(self.model(self._tensor(pre.slices)), dim=1).numpy()
+        return self._run(pre.slices, "probabilities")
 
     def unfamiliarity(self, pre: PreprocessedInput) -> float:
         """Distance from the training images; above 1 the input is further away than all of them."""
-        import torch
-
         if not self.familiar:
             return 0.0
-        with torch.inference_mode():
-            z = (self.model.embed(self._tensor(pre.slices)) - self.familiar["mean"]) / self.familiar["std"]
-        return float(z.square().mean(dim=1).sqrt().mean()) / self.familiar["max_distance"]
+        z = (self._run(pre.slices, "features") - self.familiar["mean"]) / self.familiar["std"]
+        return float(np.sqrt((z ** 2).mean(axis=1)).mean()) / self.familiar["max_distance"]
 
 
 # ------------------------------------------------------------------ demo baselines
@@ -148,10 +137,10 @@ class DemoBaseline:
 def get_model(modality: Modality):
     spec = SPECS[modality]
     path = get_settings().model_path / spec.weights_file
-    if TORCH_AVAILABLE and path.exists():
+    if path.exists():
         try:
             return TrainedModel(path, spec)
-        except Exception as exc:  # corrupted/incompatible checkpoint
+        except Exception as exc:  # corrupted or incompatible file
             log.warning("Could not load %s (%s); using demo baseline", path, exc)
     return DemoBaseline(modality, spec)
 

@@ -1,7 +1,3 @@
-export default function Disclaimer({ text, compact = false }) {
-  return (
-    <aside className={`disclaimer ${compact ? "compact" : ""}`} role="note" aria-label="Medical disclaimer">
-      <strong>Not a diagnosis.</strong> {text}
-    </aside>
-  );
+export default function Disclaimer({ text }) {
+  return <aside className="disclaimer" aria-label="Medical disclaimer"><strong>This is not a diagnosis.</strong> {text}</aside>;
 }

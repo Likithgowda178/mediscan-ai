@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 
 from app.core.config import get_settings
 from app.db.repository import Repository
@@ -20,8 +19,8 @@ from app.services.rf.predictor import predict_from_lab
 HIGHLIGHT_FILE = "highlight.png"
 
 
-def user_upload_dir(user_id: str, analysis_id: str) -> Path:
-    return get_settings().storage_path / "uploads" / user_id / analysis_id
+def upload_folder(user_id: str, analysis_id: str) -> str:
+    return f"uploads/{user_id}/{analysis_id}"
 
 
 def run_analysis(
@@ -60,16 +59,15 @@ def run_analysis(
 
     explanation = generate_explanation(lab, pipeline, imaging, rf)
 
+    # Keep only what the results page shows again: the original report, or the highlight of a scan.
     analysis_id = uuid.uuid4().hex
-    folder = user_upload_dir(user["id"], analysis_id)
-    folder.mkdir(parents=True)
+    folder = upload_folder(user["id"], analysis_id)
     stored = []
-    for i, f in enumerate(files):
-        name = f"file_{i:03d}{f.ext}"
-        (folder / name).write_bytes(f.data)
-        stored.append(name)
+    if lab:
+        stored = [f"file_000{files[0].ext}"]
+        repo.save_file(f"{folder}/{stored[0]}", files[0].data)
     if highlight_png:
-        (folder / HIGHLIGHT_FILE).write_bytes(highlight_png)
+        repo.save_file(f"{folder}/{HIGHLIGHT_FILE}", highlight_png)
 
     analysis = Analysis(
         id=analysis_id,
@@ -93,10 +91,12 @@ def run_analysis(
 def headline(a: dict) -> str:
     if a.get("lab"):
         s = a["lab"]["summary"]
-        return f"{s['HIGH']} high · {s['LOW']} low · {s['WITHIN']} within · {s['MISSING']} missing"
+        words = {"HIGH": "high", "LOW": "low", "WITHIN": "within range", "MISSING": "not in the report"}
+        return ", ".join(f"{s[flag]} {word}" for flag, word in words.items() if s[flag])
     if a.get("imaging"):
         im = a["imaging"]
-        tag = " (demo)" if im["model_status"] == "demo_baseline" else " (unlike training scans)" \
-            if im.get("unfamiliar") else ""
-        return f"{im['predicted_class']} · {im['confidence']:.0%} confidence{tag}"
+        note = "demo, not a trained model" if im["model_status"] == "demo_baseline" else \
+            "unlike the training scans" if im.get("unfamiliar") else \
+            "inconclusive" if im["low_confidence"] else f"{im['confidence']:.0%} confidence"
+        return f"{im['predicted_class'].replace('_', ' ')} ({note})".capitalize()
     return ""

@@ -2,7 +2,7 @@
 
 * Digital PDFs  -> PyMuPDF word boxes (exact, no OCR).
 * Scanned PDFs  -> page rendered to an image -> OCR.
-* JPG/PNG       -> OCR (EasyOCR or Tesseract, configurable).
+* JPG/PNG       -> OCR (RapidOCR).
 
 Every row carries its page number, bounding box and OCR confidence. Bounding boxes
 are expressed in the pixel frame of the "evidence image" for that page (PDF pages
@@ -12,20 +12,16 @@ overlay them directly.
 
 from __future__ import annotations
 
-import importlib.util
-import logging
 from dataclasses import dataclass, field
 from functools import lru_cache
 
 import cv2
 import numpy as np
 
-from app.core.config import get_settings
 from app.services.errors import PipelineError
 
-log = logging.getLogger(__name__)
-
 EVIDENCE_ZOOM = 2.0
+EVIDENCE_MAX_SIDE = 2200
 
 
 @dataclass
@@ -36,6 +32,11 @@ class Word:
     x1: float
     y1: float
     conf: float = 1.0  # 0..1
+    drop: float = 0.0  # pixels this word sits lower than the start of its line, in a tilted photo
+
+    @property
+    def line_y(self) -> float:
+        return (self.y0 + self.y1) / 2 - self.drop
 
 
 @dataclass
@@ -67,15 +68,15 @@ def group_rows(words: list[Word], page: int) -> list[Row]:
         return []
     heights = sorted(w.y1 - w.y0 for w in words)
     tol = max(heights[len(heights) // 2] * 0.55, 2.0)
-    words.sort(key=lambda w: (w.y0 + w.y1) / 2)
+    words.sort(key=lambda w: w.line_y)
 
     rows: list[list[Word]] = []
     centres: list[float] = []
     for w in words:
-        yc = (w.y0 + w.y1) / 2
+        yc = w.line_y
         if rows and abs(yc - centres[-1]) <= tol:
             rows[-1].append(w)
-            centres[-1] = sum((x.y0 + x.y1) / 2 for x in rows[-1]) / len(rows[-1])
+            centres[-1] = sum(x.line_y for x in rows[-1]) / len(rows[-1])
         else:
             rows.append([w])
             centres.append(yc)
@@ -100,80 +101,41 @@ def group_rows(words: list[Word], page: int) -> list[Row]:
     return out
 
 
-# --------------------------------------------------------------------- OCR engines
+# --------------------------------------------------------------------- OCR
 @lru_cache
-def _easyocr_reader():
-    import easyocr  # optional dependency
+def _ocr():
+    """RapidOCR runs from its Python package alone, so there is no separate program to install."""
+    from rapidocr import RapidOCR
 
-    return easyocr.Reader(["en"], gpu=False, verbose=False)
-
-
-@lru_cache
-def available_ocr_engines() -> tuple[str, ...]:
-    """Checked once per run, because the check starts the Tesseract program."""
-    engines = []
-    if importlib.util.find_spec("easyocr"):
-        engines.append("easyocr")
-    try:
-        import pytesseract
-
-        if cmd := get_settings().tesseract_cmd:
-            pytesseract.pytesseract.tesseract_cmd = cmd
-        pytesseract.get_tesseract_version()
-        engines.append("tesseract")
-    except Exception:
-        log.info("Tesseract is not available")
-    return tuple(engines)
+    return RapidOCR(params={"Global.use_cls": False,   # reports are upright; turning lines around misreads "g/dL"
+                            "Global.log_level": "warning"})
 
 
-def _choose_engine() -> str:
-    pref = get_settings().ocr_engine.lower()
-    avail = available_ocr_engines()
-    if pref in avail:
-        return pref
-    if pref != "auto":
-        log.warning("OCR engine %s not available; falling back to %s", pref, avail)
-    if avail:
-        return avail[0]
-    raise PipelineError(
-        "This report needs OCR (it is a scanned PDF or an image), but no OCR engine is installed. "
-        "Install Tesseract (see README) or EasyOCR, or upload a digital (text-based) PDF.",
-        "ocr_unavailable",
-    )
+def _line_drops(boxes: np.ndarray) -> np.ndarray:
+    """How far each text box has dropped below the start of its line.
+
+    In a tilted photo a value on the right sits level with the test in the next row, so without this it
+    would be given to the wrong test. The slope may change down the page (a photo taken at an angle).
+    """
+    centre = boxes.mean(axis=1)
+    along = boxes[:, 1] - boxes[:, 0]                     # top left corner -> top right corner
+    height = np.linalg.norm(boxes[:, 3] - boxes[:, 0], axis=1)
+    wide = along[:, 0] > 4 * height                       # short words are too small to show a slope
+    if wide.sum() < 3:
+        return np.zeros(len(boxes))
+    slope = along[wide, 1] / along[wide, 0]
+    steady = np.abs(slope - np.median(slope)) < 0.03
+    change, start = np.polyfit(centre[wide][steady, 1], slope[steady], 1, w=along[wide][steady, 0])
+    return (start + change * centre[:, 1]) * centre[:, 0]
 
 
-def preprocess_for_ocr(img_bgr: np.ndarray) -> tuple[np.ndarray, float]:
-    """Grayscale, upscale small scans, denoise, deskew-free Otsu binarization."""
-    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
-    scale = 1.0
-    if gray.shape[1] < 1600:
-        scale = 1600 / gray.shape[1]
-        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    gray = cv2.medianBlur(gray, 3)
-    _, binar = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    return binar, scale
-
-
-def ocr_image(img_bgr: np.ndarray, page: int) -> tuple[list[Row], str]:
-    engine = _choose_engine()
-    proc, scale = preprocess_for_ocr(img_bgr)
-    words: list[Word] = []
-    if engine == "easyocr":
-        for box, text, conf in _easyocr_reader().readtext(proc):
-            xs = [p[0] / scale for p in box]
-            ys = [p[1] / scale for p in box]
-            words.append(Word(text, min(xs), min(ys), max(xs), max(ys), float(conf)))
-    else:
-        import pytesseract
-
-        d = pytesseract.image_to_data(proc, output_type=pytesseract.Output.DICT, config="--psm 6")
-        for i, text in enumerate(d["text"]):
-            conf = float(d["conf"][i])
-            if not text.strip() or conf < 0:
-                continue
-            x, y, w, h = (d[k][i] / scale for k in ("left", "top", "width", "height"))
-            words.append(Word(text, x, y, x + w, y + h, conf / 100.0))
-    return group_rows(words, page), engine
+def ocr_image(img_bgr: np.ndarray, page: int) -> list[Row]:
+    found = _ocr()(img_bgr)
+    if found.boxes is None:
+        return []
+    words = [Word(text, *map(float, box.min(axis=0)), *map(float, box.max(axis=0)), float(score), float(drop))
+             for box, text, score, drop in zip(found.boxes, found.txts, found.scores, _line_drops(found.boxes))]
+    return group_rows(words, page)
 
 
 # --------------------------------------------------------------------- entry points
@@ -215,13 +177,9 @@ def extract_pdf(data: bytes) -> ExtractedDocument:
             rows.extend(group_rows(words, pno))
             methods.add("pymupdf")
         else:
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(EVIDENCE_ZOOM, EVIDENCE_ZOOM))
-            img = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)
-            img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR if pix.n == 3 else cv2.COLOR_RGBA2BGR)
-            page_rows, engine = ocr_image(img, pno)
-            rows.extend(page_rows)
-            methods.add(engine)
-            warnings.append(f"Page {pno} had no text layer and was read with OCR ({engine}).")
+            rows.extend(ocr_image(_pdf_page_image(page), pno))
+            methods.add("ocr")
+            warnings.append(f"Page {pno} is a picture, so it was read with OCR. Compare its values with the original.")
     pages = doc.page_count
     doc.close()
     return ExtractedDocument(
@@ -235,10 +193,10 @@ def extract_pdf(data: bytes) -> ExtractedDocument:
 
 def extract_image(data: bytes) -> ExtractedDocument:
     img = decode_image(data)
-    rows, engine = ocr_image(img, 1)
+    rows = ocr_image(img, 1)
     return ExtractedDocument(
-        method=engine, pages=1, rows=rows, full_text="\n".join(r.text for r in rows),
-        warnings=["Image report read with OCR; verify values against the original."],
+        method="ocr", pages=1, rows=rows, full_text="\n".join(r.text for r in rows),
+        warnings=["This picture was read with OCR. Compare the values with the original."],
     )
 
 
@@ -248,18 +206,28 @@ def extract_document(data: bytes, ext: str) -> ExtractedDocument:
     return extract_image(data)
 
 
-def render_evidence_page(data: bytes, ext: str, page: int) -> bytes:
-    """PNG of one page in the same pixel frame as the stored bounding boxes."""
+def _pdf_page_image(page) -> np.ndarray:
+    import pymupdf
+
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(EVIDENCE_ZOOM, EVIDENCE_ZOOM))
+    img = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)
+    return cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+
+
+def render_evidence_page(data: bytes, ext: str, page: int) -> tuple[bytes, int]:
+    """One page as a JPEG that is quick to load, and the page's full width (bounding boxes use that size)."""
     if ext == ".pdf":
         import pymupdf
 
         doc = pymupdf.open(stream=data, filetype="pdf")
         if not 1 <= page <= doc.page_count:
             raise PipelineError("Page out of range.", "bad_page")
-        pix = doc[page - 1].get_pixmap(matrix=pymupdf.Matrix(EVIDENCE_ZOOM, EVIDENCE_ZOOM))
-        png = pix.tobytes("png")
+        img = _pdf_page_image(doc[page - 1])
         doc.close()
-        return png
-    img = decode_image(data)
-    ok, buf = cv2.imencode(".png", img)
-    return buf.tobytes()
+    else:
+        img = decode_image(data)
+    height, width = img.shape[:2]
+    if max(height, width) > EVIDENCE_MAX_SIDE:
+        scale = EVIDENCE_MAX_SIDE / max(height, width)
+        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes(), width

@@ -1,197 +1,222 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api } from "../api.js";
+import { api, MAX_UPLOAD_BYTES } from "../api.js";
 import Disclaimer from "../components/Disclaimer.jsx";
+import Loading, { ReadingPage } from "../components/Loading.jsx";
+import TypeIcon from "../components/TypeIcon.jsx";
+import { percent } from "../labels.js";
+
+const SAMPLES = {
+  blood_test: "blood_test_report.pdf",
+  lft: "lft_report.pdf",
+  ultrasound: "ultrasound_sample.png",
+  ct: "ct_series.zip",
+  mri: "mri_series.zip",
+};
+const GROUPS = [["Lab reports", (o) => o.category !== "imaging"], ["Scans", (o) => o.category === "imaging"]];
 
 const extOf = (name) => (name.match(/\.[^.]+$/)?.[0] || "").toLowerCase();
+const sizeText = (bytes) => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
+const accepts = (o) => (o.category !== "imaging" ? "A PDF, or a clear photo of the page"
+  : o.multi_file ? "A DICOM series (.dcm files or one ZIP), or a single JPG or PNG slice" : "A JPG or PNG picture");
 
-function StepHeader({ n, title, done, locked }) {
+function problemWith(files, option) {
+  const wrong = files.filter((f) => !option.extensions.includes(extOf(f.name)));
+  if (wrong.length) return `${wrong[0].name} cannot be used here. ${accepts(option)} works.`;
+  if (files.length > 1 && !option.multi_file) return "Please add one file at a time.";
+  if (files.length > 1 && files.some((f) => extOf(f.name) !== ".dcm")) return "Several files only work together if all are .dcm files of one series.";
+  if (files.reduce((sum, f) => sum + f.size, 0) > MAX_UPLOAD_BYTES) return "These files are too large together. The limit is 120 MB.";
+  return "";
+}
+
+function Picker({ options, chosen, onChoose }) {
   return (
-    <div className={`step-header ${done ? "done" : ""} ${locked ? "locked" : ""}`}>
-      <span className="step-num">{done ? "✓" : n}</span>
-      <h2>{title}</h2>
-      {locked && <span className="lock-note">Complete the previous step first</span>}
+    <div className="picker">
+      {GROUPS.map(([title, belongs]) => (
+        <fieldset key={title}>
+          <legend>{title}</legend>
+          {options.filter(belongs).map((o) => (
+            <label key={o.id} className="pick">
+              <input type="radio" name="type" checked={chosen?.id === o.id} onChange={() => onChoose(o)} />
+              <TypeIcon type={o.id} />
+              <span><b>{o.label}</b><small>{o.description}</small></span>
+            </label>
+          ))}
+        </fieldset>
+      ))}
     </div>
+  );
+}
+
+function DropArea({ option, files, onFiles }) {
+  const [over, setOver] = useState(false);
+  return (
+    <label className={`drop ${over ? "over" : ""} ${files.length ? "filled" : ""}`}
+      onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); onFiles(e.dataTransfer.files); }}>
+      <input type="file" multiple={option.multi_file} accept={option.extensions.join(",")}
+        onChange={(e) => { onFiles(e.target.files); e.target.value = ""; }} />
+      {files.length ? (
+        <>
+          <b>{files.length > 1 ? `${files.length} files` : files[0].name}</b>
+          <span className="quiet">{sizeText(files.reduce((sum, f) => sum + f.size, 0))}. Choose again to replace.</span>
+        </>
+      ) : (
+        <>
+          <b>Choose a file or drop it here</b>
+          <span className="quiet">{accepts(option)}</span>
+        </>
+      )}
+    </label>
   );
 }
 
 export default function Analyze() {
   const nav = useNavigate();
-  const fileInput = useRef(null);
+  const panel = useRef(null);
   const [meta, setMeta] = useState(null);
-  const [optionId, setOptionId] = useState(null);
-  const [age, setAge] = useState("");
-  const [sex, setSex] = useState("");
-  const [mriSeq, setMriSeq] = useState("auto");
+  const [option, setOption] = useState(null);
   const [files, setFiles] = useState([]);
+  const [details, setDetails] = useState({ age: "", sex: "", mri_sequence: "" });
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [drag, setDrag] = useState(false);
+  const [sent, setSent] = useState(null);   // null: not started, 0 to 1: share uploaded
 
   useEffect(() => {
     api.meta().then(setMeta).catch((e) => setError(e.message));
   }, []);
 
-  // Each of the five options maps to exactly one pipeline: (category, modality) on the API.
-  const opt = meta?.options.find((o) => o.id === optionId);
-  const category = opt?.category ?? null;
-  const modality = opt?.modality ?? null;
-  const selectionDone = !!opt;
-  const allowed = useMemo(() => opt?.extensions || [], [opt]);
-  const multi = !!opt?.multi_file;
+  const change = (key) => (e) => setDetails({ ...details, [key]: e.target.value });
 
-  function choose(id) {
-    setOptionId(id);
+  function choose(o) {
+    setOption(o);
     setFiles([]);
     setError("");
+    // On a phone the next step is below the list, so bring it into view.
+    if (window.innerWidth < 900) setTimeout(() => panel.current?.scrollIntoView({ behavior: "smooth" }), 50);
   }
 
-  function accept(list) {
-    setError("");
-    const arr = Array.from(list || []);
-    if (!arr.length) return;
-    if (!selectionDone) {
-      setError("Choose the report or scan type before uploading.");
-      return;
-    }
-    const bad = arr.filter((f) => !allowed.includes(extOf(f.name)));
-    if (bad.length) {
-      setError(`Rejected: ${bad.map((f) => f.name).join(", ")} — allowed for this selection: ${allowed.join(", ")}`);
-      return;
-    }
-    if (arr.length > 1 && (!multi || arr.some((f) => extOf(f.name) !== ".dcm"))) {
-      setError(multi ? "Multiple files are accepted only as a DICOM (.dcm) series." : "Please upload one file.");
-      return;
-    }
-    setFiles(arr);
+  function add(list) {
+    const chosen = Array.from(list);
+    if (!chosen.length) return;
+    const problem = problemWith(chosen, option);
+    setError(problem);
+    if (!problem) setFiles(chosen);
   }
 
-  async function submit() {
-    setBusy(true);
-    setError("");
-    const form = new FormData();
-    form.append("category", category);
-    if (modality) form.append("modality", modality);
-    if (age) form.append("age", age);
-    if (sex) form.append("sex", sex);
-    if (modality === "mri" && mriSeq !== "auto") form.append("mri_sequence", mriSeq);
-    files.forEach((f) => form.append("files", f));
+  async function useSample() {
     try {
-      const a = await api.analyze(form);
-      nav(`/results/${a.id}`);
-    } catch (e) {
-      setError(e.message);
-      setBusy(false);
+      const name = SAMPLES[option.id];
+      const res = await fetch(`/samples/${name}`);
+      if (!res.ok) throw new Error();
+      add([new File([await res.blob()], name)]);
+    } catch {
+      setError("The sample could not be loaded. Please try again.");
     }
   }
 
-  if (!meta) return <div className="page center muted">{error || "Loading…"}</div>;
+  async function submit(e) {
+    e.preventDefault();
+    setError("");
+    setSent(0);
+    const { age, sex, mri_sequence } = details;
+    const fields = { category: option.category, modality: option.modality };
+    if (option.category !== "imaging") fields.sex = sex;
+    if (option.id === "lft") fields.age = age;
+    if (option.id === "mri") fields.mri_sequence = mri_sequence;
+    try {
+      const a = await api.analyze(fields, files, setSent);
+      nav(`/results/${a.id}`);
+    } catch (err) {
+      setError(err.message);
+      setSent(null);
+    }
+  }
+
+  if (!meta) return error ? <div className="page"><p className="alert">{error}</p></div> : <Loading />;
+
+  if (sent != null) {
+    return (
+      <div className="page loading" role="status">
+        <ReadingPage />
+        <h1>{sent < 1 ? `Sending your file, ${percent(sent)}` : option.category === "imaging" ? "Looking at your scan" : "Reading your report"}</h1>
+        <p className="quiet">
+          {option.category === "imaging" ? "The slices are prepared, scored and compared. This can take up to a minute."
+            : "Each value is read and compared with its range. A photo takes a little longer than a PDF."}
+        </p>
+      </div>
+    );
+  }
 
   return (
-    <div className="page narrow">
-      <h1>New analysis</h1>
-      <p className="muted">
-        Selection comes first: tell MediScan what you are uploading, then upload. Uploads stay locked until
-        you have chosen.
-      </p>
-
-      <section className="card step">
-        <StepHeader n={1} title="What are you uploading?" done={selectionDone} />
-        <div className="choice-grid five">
-          {meta.options.map((o) => (
-            <button key={o.id} className={`choice ${optionId === o.id ? "selected" : ""}`} onClick={() => choose(o.id)}
-              aria-pressed={optionId === o.id}>
-              <span className="choice-kicker">{o.pipeline} · {o.kind}</span>
-              <strong>{o.label}</strong>
-              <span>{o.description}</span>
-              <span className="exts">{o.extensions.join(" ")}{o.multi_file ? " · DICOM series OK" : ""}</span>
-              {o.experimental && <span className="tag warn">Experimental</span>}
-            </button>
-          ))}
-        </div>
-        {opt && <p className="muted small method-note">Pipeline: {opt.method}</p>}
-      </section>
-
-      {selectionDone && (
-        <section className="card step">
-          <StepHeader n={2} title="Optional details" done />
-          <div className="detail-grid">
-            {category !== "imaging" && (
-              <label>
-                Sex
-                <select value={sex} onChange={(e) => setSex(e.target.value)}>
-                  <option value="">Prefer not to say</option>
-                  <option value="female">Female</option>
-                  <option value="male">Male</option>
-                </select>
-                <small className="muted">Used only for sex-specific default ranges when the report prints none.</small>
-              </label>
-            )}
-            {category === "lft" && (
-              <label>
-                Age
-                <input type="number" min="1" max="120" value={age} onChange={(e) => setAge(e.target.value)} />
-                <small className="muted">Needed for the experimental structured-marker (Random Forest) model.</small>
-              </label>
-            )}
-            {modality === "mri" && (
-              <label>
-                MRI sequence
-                <select value={mriSeq} onChange={(e) => setMriSeq(e.target.value)}>
-                  <option value="auto">Auto-detect from DICOM</option>
-                  <option value="T1">T1</option>
-                  <option value="T2">T2</option>
-                </select>
-              </label>
-            )}
-            {category === "imaging" && modality !== "mri" && (
-              <p className="muted">No extra details are needed for this modality.</p>
-            )}
-          </div>
-        </section>
-      )}
-
-      <section className={`card step ${selectionDone ? "" : "is-locked"}`}>
-        <StepHeader n={3} title="Upload" locked={!selectionDone} />
-        <div
-          className={`dropzone ${drag ? "drag" : ""} ${selectionDone ? "" : "disabled"}`}
-          onDragOver={(e) => { e.preventDefault(); if (selectionDone) setDrag(true); }}
-          onDragLeave={() => setDrag(false)}
-          onDrop={(e) => { e.preventDefault(); setDrag(false); accept(e.dataTransfer.files); }}
-          onClick={() => selectionDone && fileInput.current?.click()}
-          role="button"
-          tabIndex={selectionDone ? 0 : -1}
-          aria-disabled={!selectionDone}
-          onKeyDown={(e) => e.key === "Enter" && selectionDone && fileInput.current?.click()}
-        >
-          {selectionDone ? (
-            <>
-              <strong>Drop {multi ? "file(s)" : "a file"} here or click to browse</strong>
-              <span className="muted">Accepted for {opt?.label}: {allowed.join(", ")}</span>
-            </>
+    <div className="page">
+      <h1>What do you want to read?</h1>
+      <p className="lead">Choose the type first. MediScan never guesses it, because each type is checked in its own way.</p>
+      <div className="analyze">
+        <Picker options={meta.options} chosen={option} onChoose={choose} />
+        <div className="add" ref={panel}>
+          {!option ? (
+            <div className="add-empty">
+              <h2>What happens next</h2>
+              <ol>
+                <li>You choose a type and add the file.</li>
+                <li>Every value is read, compared with its range and marked on your own page.</li>
+                <li>You get a plain explanation to take to your doctor.</li>
+              </ol>
+              <p className="quiet">No file at hand? Each type has a sample to try.</p>
+            </div>
           ) : (
-            <>
-              <strong>🔒 Upload locked</strong>
-              <span className="muted">Select one of the five report or scan types above.</span>
-            </>
+            <form onSubmit={submit}>
+              <h2>{option.label}</h2>
+              <DropArea option={option} files={files} onFiles={add} />
+              <p className="quiet">
+                No file at hand? <button type="button" className="link" onClick={useSample}>Use a sample</button>
+                {option.id === "ultrasound" && " from the Byra et al. 2018 dataset (CC BY 4.0)"}
+              </p>
+              {error && <p className="alert" role="alert">{error}</p>}
+              <div className="fields">
+                {option.category !== "imaging" && (
+                  <label>
+                    Sex <span className="quiet">(optional)</span>
+                    <select value={details.sex} onChange={change("sex")}>
+                      <option value="">Not given</option>
+                      <option value="female">Female</option>
+                      <option value="male">Male</option>
+                    </select>
+                    <small>Some ranges differ for women and men. It is only used if your report prints no range{option.id === "lft" && ", and for the pattern check"}.</small>
+                  </label>
+                )}
+                {option.id === "lft" && (
+                  <label>
+                    Age <span className="quiet">(optional)</span>
+                    <input type="number" inputMode="numeric" min="1" max="120" value={details.age} onChange={change("age")} />
+                    <small>Only needed for the experimental pattern check.</small>
+                  </label>
+                )}
+                {option.id === "mri" && (
+                  <label>
+                    MRI sequence
+                    <select value={details.mri_sequence} onChange={change("mri_sequence")}>
+                      <option value="">Find out from the file</option>
+                      <option value="T1">T1</option>
+                      <option value="T2">T2</option>
+                    </select>
+                  </label>
+                )}
+              </div>
+              <button className="button main" disabled={!files.length}>
+                {option.category === "imaging" ? "Analyse scan" : "Read report"}
+              </button>
+              {option.experimental && (
+                <p className="quiet">
+                  {option.demo ? "There is no trained model for this type of scan yet, so the result is only a demo."
+                    : "The result comes from an experimental model, which is often wrong."}
+                </p>
+              )}
+              <p className="quiet">This runs {option.pipeline.toLowerCase()}: {option.method}.</p>
+            </form>
           )}
-          <input ref={fileInput} type="file" hidden multiple={multi} accept={allowed.join(",")}
-            disabled={!selectionDone} onChange={(e) => { accept(e.target.files); e.target.value = ""; }} />
         </div>
-        {files.length > 0 && (
-          <ul className="file-list">
-            {files.slice(0, 6).map((f) => (
-              <li key={f.name}>{f.name} <span className="muted">({(f.size / 1024).toFixed(0)} KB)</span></li>
-            ))}
-            {files.length > 6 && <li className="muted">…and {files.length - 6} more</li>}
-          </ul>
-        )}
-        {error && <div className="alert error">{error}</div>}
-        <button className="btn primary block" disabled={!files.length || busy} onClick={submit}>
-          {busy ? "Analysing… (OCR and models can take a moment)" : "Analyse"}
-        </button>
-      </section>
-
+      </div>
       <Disclaimer text={meta.disclaimer} />
     </div>
   );

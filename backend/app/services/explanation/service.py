@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from functools import lru_cache
+from urllib.request import Request, urlopen
 
 from app.core.config import get_settings
 from app.schemas.models import Explanation, ImagingResult, LabResult, LabSection, RFPrediction
@@ -20,6 +20,7 @@ from app.services.explanation.safety import (claimed_statuses, contradicts_flag,
 from app.services.lab.rules import load_pipeline_config
 
 log = logging.getLogger(__name__)
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 SYSTEM_INSTRUCTION = """You are the explanation component of MediScan AI, a NON-DIAGNOSTIC health
 information tool. You explain results that have ALREADY been validated by deterministic rules
@@ -64,29 +65,19 @@ def _grounding(lab: LabSection | None, pipeline: str | None, imaging: ImagingRes
     return g
 
 
-@lru_cache
-def _gemini_client():
-    from google import genai
-    from google.genai import types
-
-    s = get_settings()
-    return genai.Client(api_key=s.gemini_api_key,
-                        http_options=types.HttpOptions(timeout=s.gemini_timeout_seconds * 1000))
-
-
 def _call_gemini(prompt: str) -> str:
-    from google.genai import types
-
-    resp = _gemini_client().models.generate_content(
-        model=get_settings().gemini_model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            temperature=0.2,
-            response_mime_type="application/json",
-        ),
-    )
-    return resp.text or ""
+    """One plain web request, the same one Google's (large) Python package would send."""
+    s = get_settings()
+    body = {
+        "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+    }
+    request = Request(f"{GEMINI_URL}/{s.gemini_model}:generateContent", data=json.dumps(body).encode(),
+                      headers={"Content-Type": "application/json", "x-goog-api-key": s.gemini_api_key})
+    with urlopen(request, timeout=s.gemini_timeout_seconds) as response:
+        parts = json.load(response)["candidates"][0]["content"]["parts"]
+    return "".join(p.get("text", "") for p in parts if not p.get("thought"))
 
 
 def _ask_gemini(facts: dict) -> dict:

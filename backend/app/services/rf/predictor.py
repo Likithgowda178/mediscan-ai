@@ -10,6 +10,7 @@ are reported back.
 
 from __future__ import annotations
 
+import json
 import logging
 from functools import lru_cache
 
@@ -20,7 +21,7 @@ from app.schemas.models import Flag, LabSection, RFPrediction
 
 log = logging.getLogger(__name__)
 
-MODEL_FILE = "rf_model.joblib"
+MODEL_FILE = "rf_model.npz"      # the trees; rf_model.json next to it holds the scores and feature names
 # training features that carry the same name as the LFT result
 LAB_FEATURES = ("total_bilirubin", "direct_bilirubin", "alp", "alt", "ast", "total_protein", "albumin", "ag_ratio")
 REQUIRED_LAB = {"total_bilirubin", "alp", "alt", "ast", "albumin"}
@@ -33,11 +34,11 @@ def load_artifact() -> dict | None:
     if not path.exists():
         return None
     try:
-        import joblib
-
-        return joblib.load(path)
+        about = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        with np.load(path) as arrays:
+            return {**about, "trees": dict(arrays)}
     except Exception as exc:
-        log.warning("Could not load RF artifact %s: %s", path, exc)
+        log.warning("Could not load the Random Forest %s: %s", path, exc)
         return None
 
 
@@ -83,8 +84,8 @@ def predict_from_lab(lab: LabSection, age: int | None, sex: str | None) -> RFPre
     art = load_artifact()
     if art is None:
         if (get_settings().model_path / MODEL_FILE).exists():
-            return _unavailable("The saved Random Forest could not be loaded. Install the versions in "
-                                "backend/requirements.txt, or run ml_pipelines/random_forest/train_rf.py again.")
+            return _unavailable("The saved Random Forest could not be loaded. "
+                                "Run ml_pipelines/random_forest/train_rf.py again.")
         return _unavailable("No trained Random Forest model found. "
                             "Run ml_pipelines/random_forest/train_rf.py to create one.")
     selected: list[str] = art["selected_features"]
@@ -101,7 +102,7 @@ def predict_from_lab(lab: LabSection, age: int | None, sex: str | None) -> RFPre
         warnings.append("Not in report, filled with the training-set median by the model pipeline: "
                         + ", ".join(imputed) + ".")
 
-    probability, votes = _ask_trees(art["pipeline"], [feats.get(f, np.nan) for f in selected], selected)
+    probability, votes = _ask_trees(art["trees"], [feats.get(f, np.nan) for f in selected])
     threshold = get_settings().rf_confidence_threshold
     confidence = max(probability, 1 - probability)
     if confidence < threshold:
@@ -123,10 +124,12 @@ def predict_from_lab(lab: LabSection, age: int | None, sex: str | None) -> RFPre
     )
 
 
-def _ask_trees(pipe, row: list[float], columns: list[str]) -> tuple[float, float]:
+def _ask_trees(trees: dict, row: list[float]) -> tuple[float, float]:
     """Ask each tree once: the mean is the forest's probability, the share above 0.5 is its vote."""
-    import pandas as pd
-
-    filled = pipe[:-1].transform(pd.DataFrame([row], columns=columns, dtype=float)).astype(np.float32)
-    trees = np.array([tree.predict_proba(filled, check_input=False)[0, 1] for tree in pipe[-1].estimators_])
-    return float(trees.mean()), float((trees > 0.5).mean())
+    x = np.where(np.isnan(row), trees["medians"], row).astype(np.float32)
+    node = trees["roots"]
+    while (inside := trees["left"][node] >= 0).any():   # walk down all trees together until each is at a leaf
+        go_left = x[trees["feature"][node]] <= trees["threshold"][node]
+        node = np.where(inside, np.where(go_left, trees["left"][node], trees["right"][node]), node)
+    answers = trees["probability"][node]
+    return float(answers.mean()), float((answers > 0.5).mean())

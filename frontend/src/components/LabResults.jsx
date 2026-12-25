@@ -1,73 +1,86 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import EvidenceViewer from "./EvidenceViewer.jsx";
-import FlagBadge from "./FlagBadge.jsx";
+import FlagBadge, { FLAGS } from "./FlagBadge.jsx";
 import RangeChart from "./RangeChart.jsx";
+import { percent, rangeText, readable, unitText } from "../labels.js";
 
-const fmtRange = (r) => {
-  if (r.reference_low == null && r.reference_high == null) return "—";
-  if (r.reference_low == null) return `≤ ${r.reference_high}`;
-  if (r.reference_high == null) return `≥ ${r.reference_low}`;
-  return `${r.reference_low} – ${r.reference_high}`;
-};
+const GROUPS = [
+  { title: "Outside the range", flags: ["HIGH", "LOW"] },
+  { title: "Within the range", flags: ["WITHIN"] },
+  { title: "Not checked", flags: ["UNREADABLE", "UNSUPPORTED_UNIT", "NO_REFERENCE", "MISSING"] },
+];
+
+const wideScreen = window.matchMedia("(min-width: 960px)");
+const useWideScreen = () => useSyncExternalStore(
+  (changed) => { wideScreen.addEventListener("change", changed); return () => wideScreen.removeEventListener("change", changed); },
+  () => wideScreen.matches);
+
+function Details({ r, text }) {
+  const facts = [
+    ["Printed as", r.raw_value && `${r.raw_name ?? r.name} ${r.raw_value} ${r.raw_unit ?? ""}`],
+    ["Range", r.reference_source !== "none"
+      && `${rangeText(r.reference_low, r.reference_high)} ${unitText(r.unit)}, ${r.reference_source === "report" ? "printed on your report" : "MediScan's default for adults"}`],
+    ["Unit", r.conversion_note],
+    ["Reading", r.ocr_confidence != null && `${percent(r.ocr_confidence)} sure of the letters in this line`],
+    ...r.notes.map((note) => ["Note", note]),
+  ].filter(([, value]) => value);
+  return (
+    <>
+      <p>{readable(text)}</p>
+      {facts.length > 0 && (
+        <dl className="facts">{facts.map(([k, v]) => <div key={k + v}><dt>{k}</dt><dd>{readable(v)}</dd></div>)}</dl>
+      )}
+    </>
+  );
+}
+
+function Row({ r, text, open, onToggle, children }) {
+  const { tone } = FLAGS[r.flag];
+  const checked = tone !== "none";
+  return (
+    <li className={open ? "result open" : "result"}>
+      <button onClick={onToggle} aria-expanded={open}>
+        <span className="result-name">{r.name}</span>
+        <span className="result-value">{r.value != null && <><b>{r.value}</b> {unitText(r.unit)}</>}</span>
+        {checked ? <RangeChart result={r} tone={tone} limits={open} /> : <span />}
+        <FlagBadge flag={r.flag} />
+      </button>
+      {open && <div className="result-more"><Details r={r} text={text} />{children}</div>}
+    </li>
+  );
+}
 
 export default function LabResults({ analysis }) {
-  const lab = analysis.lab;
-  const [selected, setSelected] = useState(lab.results.find((r) => r.bbox)?.key || null);
-  const sel = lab.results.find((r) => r.key === selected);
-  const s = lab.summary;
+  const { lab, explanation } = analysis;
+  const groups = GROUPS.map((g) => ({ ...g, rows: lab.results.filter((r) => g.flags.includes(r.flag)) }))
+    .filter((g) => g.rows.length);
+  const [openKey, setOpenKey] = useState(groups[0].rows[0].key);
+  const wide = useWideScreen();
+  const open = lab.results.find((r) => r.key === openKey);
+  const texts = Object.fromEntries(explanation.items.map((i) => [i.key, i.text]));
+  const report = <EvidenceViewer analysisId={analysis.id} result={open} pages={lab.pages} />;
 
   return (
-    <section className="card">
-      <div className="section-head">
-        <h2>Rule-based results</h2>
-        <span className="tag">Deterministic · not AI</span>
+    <div className="lab">
+      <div>
+        {groups.map((g) => (
+          <section key={g.title} className="result-group">
+            <h2>{g.title} <span className="count">{g.rows.length}</span></h2>
+            <ul>
+              {g.rows.map((r) => (
+                <Row key={r.key} r={r} text={texts[r.key]} open={r.key === openKey}
+                  onToggle={() => setOpenKey(r.key === openKey ? null : r.key)}>
+                  {!wide && r.bbox && report}
+                </Row>
+              ))}
+            </ul>
+          </section>
+        ))}
+        <p className="quiet">
+          High, low and within range come from comparing each value with its range, using fixed rules. AI has no say in them.
+        </p>
       </div>
-      <p className="muted small">
-        Extraction: {lab.extraction_method} · {lab.pages} page(s)
-        {lab.report_date ? ` · report date ${lab.report_date}` : ""}. Flags come only from comparing each value
-        with its reference range.
-      </p>
-      <div className="stat-row">
-        <div className="stat high"><span>↑ High</span><b>{s.HIGH}</b></div>
-        <div className="stat low"><span>↓ Low</span><b>{s.LOW}</b></div>
-        <div className="stat within"><span>✓ Within</span><b>{s.WITHIN}</b></div>
-        <div className="stat muted"><span>Not assessed</span>
-          <b>{s.MISSING + s.UNREADABLE + s.UNSUPPORTED_UNIT + s.NO_REFERENCE}</b></div>
-      </div>
-
-      <div className="lab-grid">
-        <RangeChart results={lab.results} onSelect={setSelected} selectedKey={selected} />
-        <EvidenceViewer analysisId={analysis.id} result={sel} pages={lab.pages} />
-      </div>
-
-      <div className="table-wrap">
-        <table className="lab-table">
-          <thead>
-            <tr><th>Test</th><th>As printed</th><th>Standardized</th><th>Reference</th><th>Flag</th><th>Notes</th></tr>
-          </thead>
-          <tbody>
-            {lab.results.map((r) => (
-              <tr key={r.key} className={selected === r.key ? "selected" : ""} onClick={() => setSelected(r.key)}>
-                <td><b>{r.name}</b></td>
-                <td className="mono">{r.raw_value ?? "—"} {r.raw_unit ?? ""}</td>
-                <td className="mono">{r.value ?? "—"} {r.value != null ? r.unit : ""}</td>
-                <td className="mono">
-                  {fmtRange(r)}
-                  {r.reference_source !== "none" && (
-                    <span className={`src ${r.reference_source}`}>{r.reference_source === "report" ? "report" : "default"}</span>
-                  )}
-                </td>
-                <td><FlagBadge flag={r.flag} /></td>
-                <td className="notes">
-                  {r.conversion_note && <div>{r.conversion_note}</div>}
-                  {r.notes.map((n) => <div key={n}>{n}</div>)}
-                  {r.ocr_confidence != null && <div>OCR confidence {(r.ocr_confidence * 100).toFixed(0)}%</div>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+      {wide && <div className="lab-report">{report}</div>}
+    </div>
   );
 }

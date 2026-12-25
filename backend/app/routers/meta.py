@@ -9,8 +9,7 @@ from app.core.deps import get_current_user, get_repo
 from app.db.repository import Repository
 from app.schemas.models import DISCLAIMER, Category, Modality
 from app.services.file_validation import ALLOWED
-from app.services.imaging.models import SPECS, model_status
-from app.services.lab.extraction import available_ocr_engines
+from app.services.imaging.models import SPECS, get_model, model_status
 from app.services.rf.predictor import load_artifact, rf_status
 
 router = APIRouter(prefix="/api", tags=["meta"])
@@ -19,11 +18,11 @@ router = APIRouter(prefix="/api", tags=["meta"])
 _LAB_METHOD = "OCR + rule-based validation"
 # (category, modality, label, description), in pipeline order 1 to 5
 _OPTIONS = [
-    (Category.BLOOD_TEST, None, "Blood Test", "CBC-style lab report: Haemoglobin, WBC, Platelets and more."),
-    (Category.LFT, None, "Liver Function Test", "ALT, AST, ALP, GGT, Bilirubin (total/direct), Albumin."),
-    (Category.IMAGING, Modality.ULTRASOUND, "Ultrasound", "B-mode liver ultrasound image (normal vs fatty liver)."),
-    (Category.IMAGING, Modality.CT, "CT Scan", "Abdominal CT slice image or DICOM series (experimental lesion screen)."),
-    (Category.IMAGING, Modality.MRI, "MRI Scan", "Abdominal MRI slice image or DICOM series, T1/T2 (experimental)."),
+    (Category.BLOOD_TEST, None, "Blood test", "A complete blood count: haemoglobin, white cells, platelets and more."),
+    (Category.LFT, None, "Liver function test", "ALT, AST, ALP, GGT, bilirubin, albumin and protein."),
+    (Category.IMAGING, Modality.ULTRASOUND, "Ultrasound", "One liver picture, compared with normal and fatty livers."),
+    (Category.IMAGING, Modality.CT, "CT scan", "Abdominal slices, screened for lesion-like areas."),
+    (Category.IMAGING, Modality.MRI, "MRI scan", "Abdominal T1 or T2 slices, checked for the liver."),
 ]
 
 
@@ -33,6 +32,7 @@ def categories():
     options = []
     for n, (category, modality, label, description) in enumerate(_OPTIONS, start=1):
         dicom = modality in (Modality.CT, Modality.MRI)
+        demo = modality is not None and get_model(modality).status == "demo_baseline"
         options.append({
             "id": (modality or category).value, "category": category.value,
             "modality": modality.value if modality else None,
@@ -40,8 +40,8 @@ def categories():
             "kind": "Lab report" if modality is None else "Image / DICOM" if dicom else "Image",
             "description": description,
             "extensions": sorted(ALLOWED[(category, modality)]),
-            "experimental": modality is not None, "multi_file": dicom,
-            "method": SPECS[modality].display_name if modality else _LAB_METHOD,
+            "experimental": modality is not None, "demo": demo, "multi_file": dicom,
+            "method": "Demo formula" if demo else SPECS[modality].display_name if modality else _LAB_METHOD,
         })
     return {"options": options, "disclaimer": DISCLAIMER}
 
@@ -52,7 +52,6 @@ def health(repo: Repository = Depends(get_repo)):
     return {
         "status": "ok",
         "database": {"backend": repo.backend_name, "reachable": repo.ping()},
-        "ocr_engines": available_ocr_engines(),
         "gemini_configured": bool(s.gemini_api_key),
         "imaging_models": model_status(),
         "random_forest": rf_status(),

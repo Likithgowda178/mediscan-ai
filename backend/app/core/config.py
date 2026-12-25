@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import secrets
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-PROJECT_ROOT = BACKEND_DIR.parent
 
 
 class Settings(BaseSettings):
@@ -17,8 +15,10 @@ class Settings(BaseSettings):
         env_file=str(BACKEND_DIR / ".env"), env_file_encoding="utf-8", extra="ignore"
     )
 
+    vercel: bool = False   # Vercel sets VERCEL=1. Its disk is read-only, so everything goes to MongoDB there.
+
     # Security
-    jwt_secret: str = ""
+    jwt_secret: str = ""   # empty: a random one is made once and kept with the data
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 720
 
@@ -31,13 +31,9 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.8-flash"
     gemini_timeout_seconds: int = 30
 
-    # OCR
-    ocr_engine: str = "auto"  # auto | easyocr | tesseract
-    tesseract_cmd: str = ""
-    ocr_min_confidence: float = 0.35
-
     # Models / thresholds
-    model_dir: str = str(PROJECT_ROOT / "ml_pipelines" / "artifacts")
+    model_dir: str = str(BACKEND_DIR / "models")
+    ocr_min_confidence: float = 0.6
     imaging_confidence_threshold: float = 0.70
     rf_confidence_threshold: float = 0.65
 
@@ -49,15 +45,13 @@ class Settings(BaseSettings):
 
     @property
     def model_path(self) -> Path:
-        p = Path(self.model_dir)
-        return p if p.is_absolute() else (BACKEND_DIR / p).resolve()
+        return (BACKEND_DIR / self.model_dir).resolve()   # an absolute model_dir replaces BACKEND_DIR
 
     @property
     def storage_path(self) -> Path:
-        p = Path(self.storage_dir)
-        p = p if p.is_absolute() else (BACKEND_DIR / p).resolve()
-        p.mkdir(parents=True, exist_ok=True)
-        return p
+        path = (BACKEND_DIR / self.storage_dir).resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -66,11 +60,4 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    s = Settings()
-    if not s.jwt_secret or s.jwt_secret.startswith("change-me"):
-        # No real secret configured: make one once and keep it, so logins survive a restart.
-        secret_file = s.storage_path / "jwt_secret.txt"
-        if not secret_file.exists():
-            secret_file.write_text(secrets.token_urlsafe(48))
-        s.jwt_secret = secret_file.read_text()
-    return s
+    return Settings()

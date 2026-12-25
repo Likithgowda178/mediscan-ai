@@ -1,15 +1,18 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
+import Bars from "../components/Bars.jsx";
+import Loading from "../components/Loading.jsx";
+import { FEATURES, TYPES, percent } from "../labels.js";
 
-const STATUS = { trained: "Trained weights loaded", demo_baseline: "Demo baseline (no trained weights)" };
+const SCORES = [["accuracy", "Accuracy"], ["precision", "Precision"], ["recall", "Recall"], ["f1", "F1 score"], ["roc_auc", "ROC-AUC"]];
 
-function Confusion({ cm, labels }) {
+function Confusion({ matrix }) {
   return (
     <table className="confusion">
-      <thead><tr><th>true ↓ / predicted →</th>{labels.map((l) => <th key={l}>{l}</th>)}</tr></thead>
+      <thead><tr><td /><th>Model said “not a patient”</th><th>Model said “liver patient”</th></tr></thead>
       <tbody>
-        {cm.map((row, i) => (
-          <tr key={labels[i]}><th>{labels[i]}</th>{row.map((v, j) => <td key={j} className={i === j ? "diag" : ""}>{v}</td>)}</tr>
+        {["Was not a patient", "Was a liver patient"].map((label, i) => (
+          <tr key={label}><th>{label}</th>{matrix[i].map((n, j) => <td key={j} className={i === j ? "right" : ""}>{n}</td>)}</tr>
         ))}
       </tbody>
     </table>
@@ -19,62 +22,61 @@ function Confusion({ cm, labels }) {
 export default function Models() {
   const [health, setHealth] = useState(null);
   const [rf, setRf] = useState(null);
+  const [error, setError] = useState("");
   useEffect(() => {
-    api.health().then(setHealth);
-    api.rfMetrics().then(setRf);
+    Promise.all([api.health().then(setHealth), api.rfMetrics().then(setRf)]).catch((e) => setError(e.message));
   }, []);
-  if (!health) return <div className="page center muted">Loading…</div>;
-  const t = rf?.metrics?.test;
-  const cv = rf?.metrics?.cross_validation;
-  const pct = (v) => `${(v * 100).toFixed(1)}%`;
+  if (error) return <div className="page"><p className="alert">{error}</p></div>;
+  if (!health || !rf) return <Loading />;
+
+  const { test, cross_validation: cv } = rf.metrics ?? {};
+  const parts = [
+    ["Explanations", health.gemini_configured, health.gemini_configured ? "Gemini, screened by the safety filter"
+      : "Standard wording, because no Gemini key is set"],
+    ...Object.entries(health.imaging_models).map(([m, s]) => [TYPES[m], s === "trained",
+      s === "trained" ? "Trained model, experimental" : "Demo only: no trained model yet"]),
+    ["Pattern check", health.random_forest.available, health.random_forest.available
+      ? `Random Forest, trained on ${health.random_forest.trained_on.replace("ILPD file:", "the ILPD table")}` : "No trained model"],
+    ["Storage", health.database.reachable, health.database.backend === "mongodb"
+      ? (health.database.reachable ? "MongoDB, connected" : "MongoDB cannot be reached") : "A folder on this computer"],
+  ];
 
   return (
-    <div className="page narrow">
-      <h1>Models &amp; system status</h1>
-      <section className="card">
-        <h2>Components</h2>
-        <table className="lab-table">
-          <tbody>
-            <tr><th>Database</th><td>{health.database.backend} · {health.database.reachable ? "reachable" : "unreachable"}</td></tr>
-            <tr><th>OCR engines</th><td>{health.ocr_engines.length ? health.ocr_engines.join(", ")
-              : "none installed. Digital PDFs still work; scanned PDFs and images need Tesseract or EasyOCR"}</td></tr>
-            <tr><th>Gemini explanations</th><td>{health.gemini_configured ? "configured" : "not configured, so template explanations are used"}</td></tr>
-            {Object.entries(health.imaging_models).map(([m, s]) => (
-              <tr key={m}><th>Imaging: {m}</th><td>{STATUS[s]}</td></tr>
-            ))}
-            <tr><th>Random Forest</th><td>{health.random_forest.available ? `available · ${health.random_forest.trained_on}` : "not trained"}</td></tr>
-          </tbody>
-        </table>
+    <div className="page">
+      <h1>What is behind the results</h1>
+      <p className="lead">
+        High, low and within range come from fixed rules, never from AI. The models below are experiments, and this page shows how
+        often they are right.
+      </p>
+      <section>
+        <h2>Running now</h2>
+        <dl className="parts">
+          {parts.map(([name, on, text]) => (
+            <div key={name}><dt>{name}</dt><dd><i className={on ? "on" : ""} aria-hidden="true" />{text}</dd></div>
+          ))}
+        </dl>
       </section>
-
-      {rf?.available && t && (
-        <section className="card">
-          <h2>Random Forest: held-out test evaluation</h2>
-          <p className="muted small">Trained on: {rf.trained_on}. Split {JSON.stringify(rf.metrics.split)}.</p>
-          <div className="stat-row">
-            {["accuracy", "precision", "recall", "f1", "roc_auc"].map((k) => (
-              <div className="stat" key={k}><span>{k.replace("_", "-").toUpperCase()}</span><b>{t[k] ?? "—"}</b></div>
-            ))}
-          </div>
-          {cv && (
-            <p className="muted small">
-              This is one split of a small dataset. Over {cv.folds * cv.repeats} cross-validation runs the accuracy
-              is {pct(cv.accuracy.mean)} ± {pct(cv.accuracy.std)} and the ROC-AUC {cv.roc_auc.mean.toFixed(2)}.
-              Always answering “liver patient” would give {pct(cv.majority_class_accuracy)}.
-            </p>
-          )}
-          <h3>Confusion matrix (test, n={t.n})</h3>
-          <Confusion cm={t.confusion_matrix} labels={t.confusion_matrix_labels} />
-          <h3>Feature importance</h3>
-          <div className="prob-list">
-            {rf.feature_importance.map((f) => (
-              <div className="prob-row" key={f.feature}>
-                <span>{f.feature}</span>
-                <div className="prob-track"><div className="prob-fill"
-                  style={{ width: `${(f.importance / rf.feature_importance[0].importance) * 100}%` }} /></div>
-                <b>{f.importance.toFixed(3)}</b>
-              </div>
-            ))}
+      {test && (
+        <section className="model">
+          <h2>How good is the pattern check?</h2>
+          <p>
+            On {test.n} records it had never seen, it was right {percent(test.accuracy)} of the time.
+            {cv && ` Over ${cv.folds * cv.repeats} repeated tests the average is ${percent(cv.accuracy.mean, 1)}, while always
+            answering “liver patient” would be right ${percent(cv.majority_class_accuracy, 1)} of the time. So it stays experimental.`}
+          </p>
+          <dl className="scores">
+            {SCORES.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{test[key].toFixed(2)}</dd></div>)}
+          </dl>
+          <div className="model-columns">
+            <div>
+              <h3>Right and wrong answers</h3>
+              <Confusion matrix={test.confusion_matrix} />
+            </div>
+            <div>
+              <h3>What it looks at most</h3>
+              <Bars max={rf.feature_importance[0].importance} format={(v) => v.toFixed(3)}
+                rows={rf.feature_importance.map((f) => ({ label: FEATURES[f.feature], value: f.importance }))} />
+            </div>
           </div>
         </section>
       )}

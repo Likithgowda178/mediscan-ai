@@ -3,8 +3,8 @@
 Double-click "Launch MediScan.bat" in the project root (or run this file with Python 3.12+).
 Uses only the standard library (tkinter), so it works before the backend venv exists.
 
-  * Run setup  -> creates backend/.venv, installs Python + npm packages, generates the
-                  synthetic sample files and trains the Random Forest (only missing steps run)
+  * Run setup  -> creates backend/.venv, installs Python + npm packages and generates the
+                  synthetic sample files (only missing steps run)
   * Start      -> starts the FastAPI backend (port 8000) and the Vite frontend (port 5173),
                   then opens the browser once both answer
   * Stop       -> stops only the processes this launcher started (whole process tree)
@@ -46,12 +46,12 @@ VENV_PY = BACKEND / ".venv" / ("Scripts/python.exe" if IS_WIN else "bin/python")
 NPM = "npm.cmd" if IS_WIN else "npm"
 BACKEND_PORT, FRONTEND_PORT = 8000, 5173
 APP_URL = f"http://localhost:{FRONTEND_PORT}"
-DOCS_URL = f"http://localhost:{BACKEND_PORT}/docs"
+DOCS_URL = f"http://localhost:{BACKEND_PORT}/api/docs"
 HEALTH_URL = f"http://127.0.0.1:{BACKEND_PORT}/api/health"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
-BRAND, BRAND_2, PAGE, INK, INK_2 = "#0f4c5c", "#16697a", "#f5f7f8", "#191919", "#666666"
+BRAND, BRAND_2, PAGE, INK, INK_2 = "#33245c", "#46337a", "#f6f5fa", "#33245c", "#665d80"
 DOT = {"running": "#0aac23", "starting": "#d28e05", "stopped": "#b8c0c5", "external": "#257de0"}
 
 
@@ -126,8 +126,8 @@ class Launcher(tk.Tk):
         style.configure("Head.TLabel", font=("Segoe UI Semibold", 10))
         style.configure("TButton", font=("Segoe UI Semibold", 10), padding=(14, 7))
         style.configure("Primary.TButton", background=BRAND, foreground="white", bordercolor=BRAND)
-        style.map("Primary.TButton", background=[("disabled", "#9bb5bb"), ("active", BRAND_2)],
-                  foreground=[("disabled", "#eef3f4")])
+        style.map("Primary.TButton", background=[("disabled", "#a39bb8"), ("active", BRAND_2)],
+                  foreground=[("disabled", "#f6f5fa")])
 
         header = tk.Frame(self, bg=BRAND, padx=18, pady=12)
         header.pack(fill="x")
@@ -138,7 +138,7 @@ class Launcher(tk.Tk):
         tk.Label(header, text="MediScan AI Launcher", bg=BRAND, fg="white",
                  font=("Segoe UI Semibold", 15)).pack(side="left")
         tk.Label(header, text="Safety-first liver health information · local demo server", bg=BRAND,
-                 fg="#cfe3e7", font=("Segoe UI", 9)).pack(side="left", padx=12, pady=(5, 0))
+                 fg="#e5e1f0", font=("Segoe UI", 9)).pack(side="left", padx=12, pady=(5, 0))
 
         body = ttk.Frame(self, padding=14)
         body.pack(fill="both", expand=True)
@@ -171,10 +171,10 @@ class Launcher(tk.Tk):
             b.pack(side="left", padx=(0, 8))
         self.btn_setup.pack(side="right")
 
-        self.log = ScrolledText(body, height=18, bg="#0f1a1d", fg="#d7e3e6", insertbackground="white",
+        self.log = ScrolledText(body, height=18, bg="#1d1535", fg="#e5e1f0", insertbackground="white",
                                 font=("Consolas", 9), relief="flat", padx=10, pady=8, state="disabled")
         self.log.pack(fill="both", expand=True)
-        for tag, color in (("ok", "#53c556"), ("warn", "#fbb315"), ("err", "#f28b8b"), ("info", "#8fc9d6")):
+        for tag, color in (("ok", "#53c556"), ("warn", "#fbb315"), ("err", "#f28b8b"), ("info", "#ffdd4a")):
             self.log.tag_configure(tag, foreground=color)
 
         tk.Label(self, text="Informational tool only — not a diagnostic system. Consult a qualified healthcare "
@@ -222,7 +222,6 @@ class Launcher(tk.Tk):
                 "external": "Running (started outside this launcher)"}[state]
         self.state_labels[key].configure(text=text)
         if key == "backend" and health:
-            ocr = ", ".join(health.get("ocr_engines") or []) or "none (digital PDFs only)"
             img = ", ".join(f"{k}: {'trained' if v == 'trained' else 'demo'}"
                             for k, v in (health.get("imaging_models") or {}).items())
             rf = health.get("random_forest", {})
@@ -230,7 +229,7 @@ class Launcher(tk.Tk):
                 if rf.get("available") else "not trained"
             db = health.get("database", {})
             self.components.configure(text=(
-                f"Database: {db.get('backend')}  ·  OCR: {ocr}  ·  Gemini: "
+                f"Database: {db.get('backend')}  ·  Gemini: "
                 f"{'configured' if health.get('gemini_configured') else 'template fallback'}  ·  "
                 f"Imaging: {img}  ·  Random Forest: {rf_txt}"))
         self._refresh_buttons()
@@ -271,16 +270,15 @@ class Launcher(tk.Tk):
         if not VENV_PY.exists():
             missing.append("venv")
         else:
-            r = subprocess.run([str(VENV_PY), "-c", "import fastapi, uvicorn, pymupdf, cv2, sklearn, reportlab"],
+            r = subprocess.run([str(VENV_PY), "-c", "import fastapi, uvicorn, pymupdf, cv2, rapidocr, onnxruntime, reportlab"],
                                capture_output=True, creationflags=NO_WINDOW)
             if r.returncode:
                 missing.append("python packages")
-        if not (FRONTEND / "node_modules").exists():
+        installed = FRONTEND / "node_modules" / ".package-lock.json"
+        if not installed.exists() or installed.stat().st_mtime < (FRONTEND / "package.json").stat().st_mtime:
             missing.append("npm packages")
         if not (ROOT / "sample_data" / "lft_report.pdf").exists():
             missing.append("sample files")
-        if not (ROOT / "ml_pipelines" / "artifacts" / "rf_model.joblib").exists():
-            missing.append("Random Forest model")
         return missing
 
     def _initial_check(self) -> None:
@@ -317,7 +315,6 @@ class Launcher(tk.Tk):
             self.write(f"Python 3.12 or newer is needed, but this is {sys.version.split()[0]}. "
                        "Install it from https://www.python.org/downloads/ and start the launcher again.", "err")
             return False
-        rf_dir = ROOT / "ml_pipelines" / "random_forest"
         fixtures = ROOT / "ml_pipelines" / "fixtures" / "generate_fixtures.py"
         steps = [  # (needed?, command, folder, name shown in the log)
             ("venv" in missing, [sys.executable, "-m", "venv", str(BACKEND / ".venv")], BACKEND,
@@ -326,7 +323,6 @@ class Launcher(tk.Tk):
              [str(VENV_PY), "-m", "pip", "install", "-r", "requirements.txt"], BACKEND, "Python packages"),
             (force or "npm packages" in missing, [NPM, "install", "--no-fund", "--no-audit"], FRONTEND, "npm packages"),
             ("sample files" in missing, [str(VENV_PY), str(fixtures)], ROOT, "Synthetic sample files"),
-            ("Random Forest model" in missing, [str(VENV_PY), "train_rf.py"], rf_dir, "Random Forest training"),
         ]
         if not all(self._run(cmd, cwd, label) for needed, cmd, cwd, label in steps if needed):
             return False

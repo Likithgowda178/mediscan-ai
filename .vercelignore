@@ -1,0 +1,16 @@
+# Files that the website does not need. backend/storage and backend/.env hold private data: never upload them.
+.env
+.git
+.venv
+__pycache__
+node_modules
+backend/storage
+backend/tests
+frontend/dist
+launcher
+ml_pipelines
+sample_data
+Real_Sample_Reports
+Real_Sample_Reports.zip
+*.docx
+*.bat

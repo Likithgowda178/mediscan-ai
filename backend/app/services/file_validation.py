@@ -23,14 +23,16 @@ ALLOWED: dict[tuple[Category, Modality | None], set[str]] = {
     (Category.IMAGING, Modality.MRI): {".dcm", ".zip", ".jpg", ".jpeg", ".png"},
 }
 
-# Magic bytes (position, value), so a renamed file is caught, not just a wrong extension.
+# What each kind of file starts with (position, bytes), so a renamed file is caught, not just a wrong extension.
+# Picture types may be mixed up: a .jpg saved from a web page is often a PNG or WebP picture.
+_PICTURE = [(0, b"\xff\xd8\xff"), (0, b"\x89PNG\r\n\x1a\n"), (8, b"WEBP")]
 _SIGNATURES = {
-    ".pdf": (0, b"%PDF"),
-    ".png": (0, b"\x89PNG\r\n\x1a\n"),
-    ".jpg": (0, b"\xff\xd8\xff"),
-    ".jpeg": (0, b"\xff\xd8\xff"),
-    ".zip": (0, b"PK\x03\x04"),
-    ".dcm": (128, b"DICM"),
+    ".pdf": [(0, b"%PDF")],
+    ".png": _PICTURE,
+    ".jpg": _PICTURE,
+    ".jpeg": _PICTURE,
+    ".zip": [(0, b"PK\x03\x04")],
+    ".dcm": [(128, b"DICM")],
 }
 
 
@@ -57,8 +59,7 @@ def _check_file(f: UploadedFile, allowed: set[str], label: str, max_mb: int) -> 
         raise PipelineError(f"'{f.filename}' is empty.", "empty_file")
     if len(f.data) > max_mb * 1024 * 1024:
         raise PipelineError(f"'{f.filename}' exceeds the {max_mb} MB limit.", "too_large")
-    position, signature = _SIGNATURES[f.ext]
-    if not f.data.startswith(signature, position):
+    if not any(f.data.startswith(signature, position) for position, signature in _SIGNATURES[f.ext]):
         raise PipelineError(f"'{f.filename}' content does not match its '{f.ext}' extension.", "content_mismatch")
     if f.ext == ".zip" and not _zip_has_dicom(f.data):
         raise PipelineError("The ZIP archive contains no DICOM files.", "content_mismatch")

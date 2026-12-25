@@ -12,10 +12,11 @@ Split is PATIENT-LEVEL (GroupShuffleSplit) so no patient appears in two splits.
 The saved file also describes the training images in feature space, so the backend can
 tell when an upload looks different from everything the model has seen.
 
-Usage (from project root, after `pip install -r backend/requirements-optional.txt`):
+Usage (from project root, after `pip install -r ml_pipelines/requirements.txt`):
   backend\\.venv\\Scripts\\python ml_pipelines\\imaging\\train_imaging_cnn.py --modality ultrasound ^
       --manifest ml_pipelines\\data\\ultrasound\\manifest.csv --epochs 25
-Output: ml_pipelines/artifacts/<modality>_cnn.pt and <modality>_metrics.json
+Output: ml_pipelines/artifacts/<modality>_cnn.pt and <modality>_metrics.json,
+        and backend/models/<modality>_cnn.onnx, which is what the app loads
 
 Add --folds 5 for patient-level cross-validation. It trains five more models (about 20 minutes on a
 CPU), saves only their scores, and is a fairer estimate than one split of a small dataset.
@@ -48,9 +49,11 @@ try:
     from torch import nn
     from torch.utils.data import DataLoader, Dataset
 except ImportError:
-    sys.exit("PyTorch is required: pip install -r backend/requirements-optional.txt")
+    sys.exit("PyTorch is required: pip install -r ml_pipelines/requirements.txt")
 
-from app.services.imaging.cnn import build_model  # noqa: E402
+sys.path.insert(0, str(ROOT / "ml_pipelines"))
+from cnn import LiverCNN  # noqa: E402
+from export_for_app import export_cnn  # noqa: E402
 
 
 def load_image(path: Path, modality: Modality) -> np.ndarray:
@@ -122,7 +125,7 @@ def fit(train_df: pd.DataFrame, val_df: pd.DataFrame, loader, labels: list[str],
     """Train one CNN with early stopping on the validation loss."""
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
-    model = build_model(len(labels)).to(device)
+    model = LiverCNN(len(labels)).to(device)
     counts = np.bincount([labels.index(name) for name in train_df.label], minlength=len(labels)).astype(float)
     weights = torch.tensor(counts.sum() / (len(labels) * np.maximum(counts, 1)), dtype=torch.float32, device=device)
     ce = nn.CrossEntropyLoss(weight=weights)
@@ -222,12 +225,14 @@ def main() -> None:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     familiar = describe_training_images(model, loader(train_df, False), device)
+    checkpoint = out / f"{modality.value}_cnn.pt"
     torch.save({"state_dict": model.cpu().state_dict(), "class_labels": labels, "modality": modality.value,
                 "input_size": 224, "metrics": metrics, "manifest": str(manifest), "familiar": familiar,
-                "trained_at": datetime.now(timezone.utc).isoformat()}, out / f"{modality.value}_cnn.pt")
+                "trained_at": datetime.now(timezone.utc).isoformat()}, checkpoint)
     (out / f"{modality.value}_metrics.json").write_text(json.dumps(metrics, indent=2))
     print("\nHeld-out TEST (patient-level):", json.dumps(metrics["test"]), metrics["test_patients"])
-    print(f"Saved -> {out / f'{modality.value}_cnn.pt'}  (restart the backend to load it)")
+    export_cnn(checkpoint)
+    print("Restart the backend to load it.")
 
 
 if __name__ == "__main__":

@@ -12,14 +12,9 @@ SAMPLES = ROOT / "sample_data"
 
 @pytest.fixture(scope="session", autouse=True)
 def isolated_env(tmp_path_factory):
-    """Local JSON store in a temp dir, no Gemini, no Mongo."""
+    """Files in a temporary folder, no Gemini, no real MongoDB."""
     tmp = tmp_path_factory.mktemp("storage")
     os.environ.update(STORAGE_DIR=str(tmp), MONGODB_URI="", GEMINI_API_KEY="", JWT_SECRET="test-secret-" + "x" * 40)
-    from app.core.config import get_settings
-    from app.db.repository import get_repository
-
-    get_settings.cache_clear()
-    get_repository.cache_clear()
     if not (SAMPLES / "lft_report.pdf").exists():
         import runpy
 
@@ -27,13 +22,34 @@ def isolated_env(tmp_path_factory):
     yield
 
 
-@pytest.fixture()
-def client():
+@pytest.fixture(scope="session")
+def mongo():
+    """The MongoDB storage on an in-memory stand-in. Set TEST_MONGODB_URI to use a real server instead."""
+    from app.db.repository import MongoRepository
+
+    if uri := os.environ.get("TEST_MONGODB_URI"):
+        from pymongo import MongoClient
+
+        return MongoRepository(MongoClient(uri), f"mediscan_test_{os.getpid()}")
+    import mongomock.gridfs
+
+    mongomock.gridfs.enable_gridfs_integration()
+    return MongoRepository(mongomock.MongoClient(), "test")
+
+
+@pytest.fixture(params=["local folder", "mongodb"])
+def client(request):
+    """Every API test runs twice: with the laptop storage, and with the storage used on Vercel."""
     from fastapi.testclient import TestClient
 
+    from app.core.deps import get_repo
     from app.main import app
 
-    return TestClient(app)
+    if request.param == "mongodb":
+        store = request.getfixturevalue("mongo")
+        app.dependency_overrides[get_repo] = lambda: store
+    yield TestClient(app)
+    app.dependency_overrides.clear()
 
 
 @pytest.fixture()

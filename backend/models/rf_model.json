@@ -1,0 +1,139 @@
+{
+ "selected_features": [
+  "alp",
+  "ast",
+  "alt",
+  "total_bilirubin",
+  "age",
+  "direct_bilirubin",
+  "albumin",
+  "total_protein",
+  "ag_ratio"
+ ],
+ "feature_importance": [
+  {
+   "feature": "alp",
+   "importance": 0.1636
+  },
+  {
+   "feature": "ast",
+   "importance": 0.1361
+  },
+  {
+   "feature": "age",
+   "importance": 0.1215
+  },
+  {
+   "feature": "alt",
+   "importance": 0.1192
+  },
+  {
+   "feature": "total_bilirubin",
+   "importance": 0.1135
+  },
+  {
+   "feature": "direct_bilirubin",
+   "importance": 0.0955
+  },
+  {
+   "feature": "albumin",
+   "importance": 0.0906
+  },
+  {
+   "feature": "total_protein",
+   "importance": 0.0866
+  },
+  {
+   "feature": "ag_ratio",
+   "importance": 0.0733
+  }
+ ],
+ "metrics": {
+  "validation": {
+   "accuracy": 0.7093,
+   "precision": 0.8103,
+   "recall": 0.7705,
+   "f1": 0.7899,
+   "roc_auc": 0.7167,
+   "confusion_matrix": [
+    [
+     14,
+     11
+    ],
+    [
+     14,
+     47
+    ]
+   ],
+   "confusion_matrix_labels": [
+    "non_patient(0)",
+    "liver_patient(1)"
+   ],
+   "n": 86
+  },
+  "test": {
+   "accuracy": 0.7558,
+   "precision": 0.8226,
+   "recall": 0.8361,
+   "f1": 0.8293,
+   "roc_auc": 0.783,
+   "confusion_matrix": [
+    [
+     14,
+     11
+    ],
+    [
+     10,
+     51
+    ]
+   ],
+   "confusion_matrix_labels": [
+    "non_patient(0)",
+    "liver_patient(1)"
+   ],
+   "n": 86
+  },
+  "cross_validation": {
+   "folds": 5,
+   "repeats": 5,
+   "majority_class_accuracy": 0.7123,
+   "accuracy": {
+    "mean": 0.6719,
+    "std": 0.0365
+   },
+   "f1": {
+    "mean": 0.7562,
+    "std": 0.0302
+   },
+   "roc_auc": {
+    "mean": 0.7251,
+    "std": 0.0382
+   }
+  },
+  "best_params": {
+   "n_estimators": 200,
+   "max_depth": null,
+   "min_samples_leaf": 1
+  },
+  "split": {
+   "train": 398,
+   "validation": 86,
+   "test": 86
+  },
+  "cleaning": {
+   "rows_raw": 583,
+   "duplicates_removed": 13,
+   "rows_clean": 570,
+   "missing_per_feature": {
+    "ag_ratio": 4
+   },
+   "class_balance": {
+    "liver_patient(1)": 406,
+    "non_patient(0)": 164
+   }
+  }
+ },
+ "trained_on": "ILPD file: ilpd.csv",
+ "trained_at": "2026-12-25T09:20:23.419257+00:00",
+ "target": "ILPD Dataset label (1 = liver patient class, 0 = non-patient class)"
+}

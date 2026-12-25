@@ -105,7 +105,7 @@ def check_dicom_modality(datasets, expected_tag: str) -> list[str]:
         should = " / ".join(_DICOM_MODALITY_OPTION[t] for t in known)
         raise PipelineError(
             f"These DICOM files are tagged as {', '.join(known)} ({should}), but you selected {picked}. "
-            f"Please go back and choose {should}. Files are never re-routed automatically.",
+            f"Please choose {should} instead. Files are never re-routed automatically.",
             "modality_mismatch",
         )
     return [f"DICOM Modality tag is {sorted(tags)}, not '{expected_tag}'; the modality could not be verified."]

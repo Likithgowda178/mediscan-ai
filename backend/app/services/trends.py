@@ -9,6 +9,7 @@ VALID = {Flag.LOW.value, Flag.WITHIN.value, Flag.HIGH.value}
 
 
 def available_markers(analyses: list[dict]) -> list[dict]:
+    """Values that can be followed over time. `analyses` comes newest first."""
     seen: dict[str, dict] = {}
     for a in analyses:
         lab = a.get("lab")
@@ -17,7 +18,7 @@ def available_markers(analyses: list[dict]) -> list[dict]:
         for r in lab["results"]:
             if r["flag"] in VALID:
                 m = seen.setdefault(r["key"], {"key": r["key"], "name": r["name"], "count": 0,
-                                               "category": a["category"]})
+                                               "category": a["category"], "latest_flag": r["flag"]})
                 m["count"] += 1
     return sorted(seen.values(), key=lambda m: (-m["count"], m["name"]))
 
@@ -46,6 +47,6 @@ def marker_trend(analyses: list[dict], key: str) -> dict:
         "name": points[0]["name"] if points else key,
         "points": points,
         "direction": direction,
-        "note": "Trend describes how the numbers changed between reports (±5% = stable). "
-                "It does not explain why, and is not a diagnosis.",
+        "note": "A change of less than 5% counts as about the same. The numbers do not explain why a value changed, "
+                "and they are not a diagnosis.",
     }

@@ -7,13 +7,14 @@ from app.schemas.models import Explanation, ImagingResult, LabResult, LabSection
 from app.services.lab.rules import load_pipeline_config
 
 _LABEL_TEXT = {
-    "normal": "a normal-appearing liver",
-    "fatty_liver": "an appearance the model associates with fatty liver",
-    "no_lesion_detected": "no lesion-like region detected",
-    "lesion_suspected": "a region the model flags as possibly lesion-like",
-    "liver_not_in_slice": "liver tissue not detected in the analysed slices",
-    "liver_in_slice": "liver tissue detected in the analysed slices",
+    "normal": "a normal-looking liver",
+    "fatty_liver": "signs that it links to fatty liver",
+    "no_lesion_detected": "no lesion-like area",
+    "lesion_suspected": "an area that may be lesion-like",
+    "liver_not_in_slice": "no liver tissue in these slices",
+    "liver_in_slice": "liver tissue in these slices",
 }
+_SCAN_NAME = {"ultrasound": "ultrasound", "ct": "CT", "mri": "MRI"}
 
 
 def _fmt(x: float | None) -> str:
@@ -21,20 +22,21 @@ def _fmt(x: float | None) -> str:
 
 
 def explain_lab_item(r: LabResult, description: str) -> str:
+    unit = "" if r.unit in (None, "ratio") else f" {r.unit}"
     if r.reference_low is None:
-        rng = f"up to {_fmt(r.reference_high)} {r.unit or ''}".strip()
+        rng = f"up to {_fmt(r.reference_high)}{unit}"
     elif r.reference_high is None:
-        rng = f"{_fmt(r.reference_low)} or more {r.unit or ''}".strip()
+        rng = f"{_fmt(r.reference_low)}{unit} or more"
     else:
-        rng = f"{_fmt(r.reference_low)}–{_fmt(r.reference_high)} {r.unit or ''}".strip()
+        rng = f"{_fmt(r.reference_low)}–{_fmt(r.reference_high)}{unit}"
     src = "the range printed on your report" if r.reference_source == "report" else "MediScan's default adult range"
     flag = r.flag.value
     if flag == "WITHIN":
-        core = f"Your value of {_fmt(r.value)} {r.unit} is within {src} ({rng})."
+        core = f"Your value of {_fmt(r.value)}{unit} is within {src} ({rng})."
     elif flag == "HIGH":
-        core = f"Your value of {_fmt(r.value)} {r.unit} is above {src} ({rng})."
+        core = f"Your value of {_fmt(r.value)}{unit} is above {src} ({rng})."
     elif flag == "LOW":
-        core = f"Your value of {_fmt(r.value)} {r.unit} is below {src} ({rng})."
+        core = f"Your value of {_fmt(r.value)}{unit} is below {src} ({rng})."
     elif flag == "MISSING":
         core = "This test was not found in the report, so nothing can be said about it."
     elif flag == "UNREADABLE":
@@ -54,39 +56,52 @@ def lab_explanations(lab: LabSection, pipeline: str) -> tuple[str, list[dict]]:
     tests = load_pipeline_config(pipeline)["tests"]
     items = [{"key": r.key, "name": r.name, "flag": r.flag.value,
               "text": explain_lab_item(r, tests[r.key]["description"])} for r in lab.results]
-    s = lab.summary
-    summary = (f"{s['WITHIN']} value(s) are within range, {s['HIGH']} above and {s['LOW']} below range "
-               f"according to the rule-based check.")
-    extra = s["MISSING"] + s["UNREADABLE"] + s["UNSUPPORTED_UNIT"] + s["NO_REFERENCE"]
-    if extra:
-        summary += f" {extra} item(s) could not be assessed (missing, unreadable, or unsupported)."
-    return summary, items
+    return _lab_summary(lab), items
+
+
+def _lab_summary(lab: LabSection) -> str:
+    names = {flag: [r.name for r in lab.results if r.flag.value == flag] for flag in lab.summary}
+    parts = [f"{where} the range: {', '.join(names[flag])}."
+             for flag, where in (("HIGH", "Above"), ("LOW", "Below")) if names[flag]]
+    if within := len(names["WITHIN"]):
+        rest = "The other" if parts else "The only" if within == 1 else "All"
+        parts.append(f"{rest} checked value is within its range." if within == 1 else
+                     f"{rest} {within} checked values are within their range.")
+    unchecked = [name for flag in ("UNREADABLE", "UNSUPPORTED_UNIT", "NO_REFERENCE", "MISSING") for name in names[flag]]
+    if len(unchecked) > 4:
+        parts.append(f"{len(unchecked)} tests were not in the report or could not be read.")
+    elif unchecked:
+        parts.append(f"Not checked: {', '.join(unchecked)}.")
+    return " ".join(parts)
+
+
+def _imaging_summary(img: ImagingResult) -> str:
+    seen = _LABEL_TEXT.get(img.predicted_class, img.predicted_class.replace("_", " "))
+    scan = _SCAN_NAME[img.modality.value]
+    if img.model_status == "demo_baseline":
+        return (f"There is no trained {scan} model yet. A simple demo formula gave the answer “{seen}”, "
+                "which has no medical meaning.")
+    summary = f"The {scan} model sees {seen}, with a confidence score of {img.confidence:.0%}."
+    if img.unfamiliar:
+        summary += " The image looks different from the scans it was trained on, so the result is inconclusive."
+    elif img.low_confidence:
+        summary += " That is below the score it needs, so the result is inconclusive."
+    return summary
+
+
+_SCAN_REVIEW = "Scans must always be read by a radiologist or doctor. This check is experimental."
 
 
 def imaging_note(img: ImagingResult) -> str:
-    desc = _LABEL_TEXT.get(img.predicted_class, img.predicted_class.replace("_", " "))
-    note = (f"The {img.modality.value.upper() if img.modality.value != 'ultrasound' else 'ultrasound'} "
-            f"model output is '{img.predicted_class}' ({desc}) with a confidence score of "
-            f"{img.confidence:.0%}. ")
-    if img.model_status == "demo_baseline":
-        note += "This came from an untrained demo heuristic, so it has no clinical meaning. "
-    if img.unfamiliar:
-        note += ("The image looks different from the scans the model was trained on, so the result should be "
-                 "treated as inconclusive. ")
-    elif img.low_confidence:
-        note += "The confidence is below the threshold, so the result should be treated as inconclusive. "
-    if img.experimental:
-        note += "This is an experimental component. "
-    note += "Imaging findings must be reviewed by a radiologist or doctor."
-    return note
+    return f"{_imaging_summary(img)} {_SCAN_REVIEW}"
 
 
 def ml_note(rf: RFPrediction) -> str:
     if not rf.available:
-        return f"The experimental structured-marker model did not run: {rf.reason}"
+        return f"This experimental AI model did not run. {rf.reason}"
     return (f"An experimental Random Forest trained on a public liver-patient dataset gave a probability of "
             f"{rf.probability:.0%} for that dataset's 'liver patient' class ({rf.vote_share:.0%} of trees agreed). "
-            "This is a statistical pattern match, separate from the rule-based flags, and is not a diagnosis.")
+            "This is a statistical pattern, separate from the checked values, and not a diagnosis.")
 
 
 def build_fallback(lab: LabSection | None, pipeline: str | None, imaging: ImagingResult | None,
@@ -95,10 +110,9 @@ def build_fallback(lab: LabSection | None, pipeline: str | None, imaging: Imagin
     if lab is not None and pipeline:
         s, items = lab_explanations(lab, pipeline)
         summary_parts.append(s)
-    img_note = imaging_note(imaging) if imaging else None
     if imaging:
-        summary_parts.append(img_note.split(". ")[0] + ".")
+        summary_parts.append(_imaging_summary(imaging))
     rf_note = ml_note(rf) if rf else None
     summary_parts.append("Please discuss these results with a qualified healthcare professional.")
     return Explanation(source="fallback", summary=" ".join(summary_parts), items=items,
-                       imaging_note=img_note, ml_note=rf_note, notes=notes or [])
+                       imaging_note=_SCAN_REVIEW if imaging else None, ml_note=rf_note, notes=notes or [])

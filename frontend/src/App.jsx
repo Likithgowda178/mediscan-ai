@@ -1,69 +1,56 @@
-import { lazy, Suspense } from "react";
-import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { lazy, Suspense, useEffect } from "react";
+import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./auth.jsx";
-import Login from "./pages/Login.jsx";
+import Loading from "./components/Loading.jsx";
 import Analyze from "./pages/Analyze.jsx";
-import Models from "./pages/Models.jsx";
+import Login from "./pages/Login.jsx";
 
-// These two pages use the chart library, so they load only when first opened.
+// Loaded when first opened, so the first page appears sooner.
 const Results = lazy(() => import("./pages/Results.jsx"));
 const History = lazy(() => import("./pages/History.jsx"));
+const Models = lazy(() => import("./pages/Models.jsx"));
 
 function Protected({ children }) {
   const { user, ready } = useAuth();
-  const loc = useLocation();
-  if (!ready) return <div className="page center muted">Loading…</div>;
-  if (!user) return <Navigate to="/login" state={{ from: loc.pathname }} replace />;
-  return children;
-}
-
-function Logo() {
-  return (
-    <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="var(--brand)" />
-      <path d="M6 17h5l2-6 4 12 3-8 2 2h4" stroke="#fff" strokeWidth="2.4" fill="none"
-        strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
+  const { pathname } = useLocation();
+  if (!ready) return <Loading />;
+  return user ? children : <Navigate to="/login" state={{ from: pathname }} replace />;
 }
 
 export default function App() {
   const { user, logout } = useAuth();
+  const { pathname } = useLocation();
+  useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <Logo />
-          <div>
-            <strong>MediScan AI</strong>
-            <span className="tagline">Safety-first liver health information</span>
-          </div>
-        </div>
+      <header className="top">
+        <Link to="/" className="wordmark">MediScan AI</Link>
         {user && (
-          <nav className="nav">
-            <NavLink to="/analyze">New analysis</NavLink>
-            <NavLink to="/history">History &amp; trends</NavLink>
-            <NavLink to="/models">Models</NavLink>
-            <span className="nav-user" title={user.email}>{user.name}</span>
-            <button className="btn ghost small" onClick={logout}>Log out</button>
-          </nav>
+          <>
+            <nav>
+              <NavLink to="/analyze">Read a report</NavLink>
+              <NavLink to="/history">History</NavLink>
+              <NavLink to="/models">Models</NavLink>
+            </nav>
+            <button className="link sign-out" onClick={logout} title={`Logged in as ${user.email}`}>Log out</button>
+          </>
         )}
       </header>
       <main>
-        <Suspense fallback={<div className="page center muted">Loading…</div>}>
-        <Routes>
-          <Route path="/login" element={user ? <Navigate to="/analyze" replace /> : <Login />} />
-          <Route path="/analyze" element={<Protected><Analyze /></Protected>} />
-          <Route path="/results/:id" element={<Protected><Results /></Protected>} />
-          <Route path="/history" element={<Protected><History /></Protected>} />
-          <Route path="/models" element={<Protected><Models /></Protected>} />
-          <Route path="*" element={<Navigate to={user ? "/analyze" : "/login"} replace />} />
-        </Routes>
+        <Suspense fallback={<Loading />}>
+          <Routes>
+            <Route path="/login" element={user ? <Navigate to="/analyze" replace /> : <Login />} />
+            <Route path="/analyze" element={<Protected><Analyze /></Protected>} />
+            <Route path="/results/:id" element={<Protected><Results /></Protected>} />
+            <Route path="/history" element={<Protected><History /></Protected>} />
+            <Route path="/models" element={<Protected><Models /></Protected>} />
+            <Route path="*" element={<Navigate to={user ? "/analyze" : "/login"} replace />} />
+          </Routes>
         </Suspense>
       </main>
-      <footer className="footer">
-        MediScan AI is an informational mini-project, not a medical device. It does not diagnose or
-        recommend treatment. Always consult a qualified healthcare professional.
+      <footer>
+        MediScan AI is a student project for information only, not a medical device. Please take your results to a doctor.
       </footer>
     </div>
   );

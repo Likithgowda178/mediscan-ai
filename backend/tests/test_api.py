@@ -1,11 +1,20 @@
 import io
 import json
+import uuid
 import zipfile
 
 import cv2
 import numpy as np
 import pytest
 from conftest import SAMPLES
+
+from app.core.config import get_settings
+from app.core.deps import get_repo
+from app.db.repository import get_repository
+
+
+def _email():
+    return f"{uuid.uuid4().hex[:10]}@example.com"
 
 
 def _upload(client, auth, category, path, modality=None, **extra):
@@ -20,7 +29,7 @@ def test_auth_required(client):
 
 
 def test_register_login_me(client):
-    body = {"name": "A", "email": "login@example.com", "password": "password123"}
+    body = {"name": "A", "email": _email(), "password": "password123"}
     assert client.post("/api/auth/register", json=body).status_code == 201
     assert client.post("/api/auth/register", json=body).status_code == 409
     bad = client.post("/api/auth/login", json={"email": body["email"], "password": "wrong-pass"})
@@ -45,14 +54,15 @@ def test_lft_end_to_end(client, auth):
     assert any(h["id"] == a["id"] for h in client.get("/api/analyses", headers=auth).json())
     assert client.get(f"/api/analyses/{a['id']}", headers=auth).status_code == 200
     ev = client.get(f"/api/analyses/{a['id']}/evidence/1", headers=auth)
-    assert ev.status_code == 200 and ev.content[:4] == b"\x89PNG"
+    page = cv2.imdecode(np.frombuffer(ev.content, np.uint8), cv2.IMREAD_COLOR)
+    assert ev.status_code == 200 and page.shape[1] == int(ev.headers["X-Page-Width"])
     pdf = client.get(f"/api/analyses/{a['id']}/export.pdf", headers=auth)
     assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
     assert _upload(client, auth, "lft", SAMPLES / "lft_report_followup.pdf").status_code == 201
     trend = client.get("/api/trends/alt", headers=auth).json()
     assert len(trend["points"]) == 2 and trend["direction"] == "decreasing"
 
-    other = client.post("/api/auth/register", json={"name": "B", "email": "other@example.com",
+    other = client.post("/api/auth/register", json={"name": "B", "email": _email(),
                                                     "password": "password123"}).json()
     other_auth = {"Authorization": f"Bearer {other['access_token']}"}
     assert client.get(f"/api/analyses/{a['id']}", headers=other_auth).status_code == 404
@@ -81,6 +91,10 @@ def test_selection_first_and_type_mismatch(client, auth):
     r = client.post("/api/analyses", headers=auth, data={"category": "lft"},
                     files=[("files", ("fake.pdf", png))])
     assert r.status_code == 422 and r.json()["detail"]["code"] == "content_mismatch"
+    # a PNG named .jpg is still the same picture
+    r = client.post("/api/analyses", headers=auth, data={"category": "imaging", "modality": "ultrasound"},
+                    files=[("files", ("scan.jpg", png))])
+    assert r.status_code == 201
     # wrong lab category hint
     r = _upload(client, auth, "blood_test", SAMPLES / "lft_report.pdf")
     assert r.status_code == 422 and "LFT" in r.json()["detail"]["message"]
@@ -112,6 +126,78 @@ def test_imaging_modalities(client, auth):
     assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
 
 
+def _upload_in_parts(client, auth, files, data, drop_last=False):
+    stream, upload_id = b"".join(content for _, content in files), uuid.uuid4().hex
+    part_bytes = len(stream) // 3 + 1
+    parts = [stream[i:i + part_bytes] for i in range(0, len(stream), part_bytes)]
+    for n, part in enumerate(parts[:-1] if drop_last else parts):
+        r = client.put(f"/api/uploads/{upload_id}/{n}", content=part,
+                       headers={**auth, "Content-Type": "application/octet-stream"})
+        assert r.status_code == 204, r.text
+    sent = json.dumps([{"name": name, "size": len(content)} for name, content in files])
+    return client.post("/api/analyses", headers=auth, data={**data, "upload_id": upload_id, "sent_files": sent})
+
+
+def test_large_uploads_arrive_in_parts(client, auth):
+    """Vercel takes at most 4.5 MB per request, so large scans come in parts and must give the same answer."""
+    ct = {"category": "imaging", "modality": "ct"}
+    name, content = "ct_series.zip", (SAMPLES / "ct_series.zip").read_bytes()
+    whole = _upload(client, auth, "imaging", SAMPLES / name, modality="ct").json()["imaging"]
+    r = _upload_in_parts(client, auth, [(name, content)], ct)
+    assert r.status_code == 201, r.text
+    assert r.json()["imaging"] == whole
+    with zipfile.ZipFile(io.BytesIO(content)) as z:   # the same series as separate .dcm files
+        slices = [(n.rsplit("/", 1)[-1], z.read(n)) for n in z.namelist() if n.endswith(".dcm")]
+    r = _upload_in_parts(client, auth, slices, ct)
+    assert r.status_code == 201 and r.json()["imaging"]["probabilities"] == whole["probabilities"]
+    assert r.json()["file"]["original_names"] == [n for n, _ in slices]
+    # a part that never arrived
+    r = _upload_in_parts(client, auth, [(name, content)], ct, drop_last=True)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "incomplete_upload"
+    too_big = client.put(f"/api/uploads/{'a' * 32}/0", content=bytes(4 * 1024 * 1024 + 1),
+                         headers={**auth, "Content-Type": "application/octet-stream"})
+    assert too_big.status_code == 413
+    assert client.put(f"/api/uploads/{'a' * 32}/0", content=b"x").status_code == 401
+
+
+def test_deleting_an_analysis_deletes_its_files(client, auth):
+    a = _upload(client, auth, "lft", SAMPLES / "lft_report.pdf").json()
+    repo = client.app.dependency_overrides.get(get_repo, get_repository)()
+    path = f"uploads/{a['user_id']}/{a['id']}/{a['file']['stored_names'][0]}"
+    assert repo.read_file(path) == (SAMPLES / "lft_report.pdf").read_bytes()
+    assert client.delete(f"/api/analyses/{a['id']}", headers=auth).status_code == 204
+    assert repo.read_file(path) is None and client.get(f"/api/analyses/{a['id']}", headers=auth).status_code == 404
+
+
+def test_photographed_report_is_read(client, auth):
+    """The scanned sample, and the same page photographed slightly tilted, give the values of the PDF."""
+    def values(name, content):
+        r = client.post("/api/analyses", headers=auth, data={"category": "lft"}, files=[("files", (name, content))])
+        assert r.status_code == 201, r.text
+        return {x["key"]: (x["raw_value"], x["flag"]) for x in r.json()["lab"]["results"]}
+
+    scan = (SAMPLES / "lft_report_scan.png").read_bytes()
+    img = cv2.imdecode(np.frombuffer(scan, np.uint8), cv2.IMREAD_COLOR)
+    h, w = img.shape[:2]
+    tilted = cv2.warpAffine(img, cv2.getRotationMatrix2D((w / 2, h / 2), 2.5, 0.95), (w, h), borderValue=(90, 90, 90))
+    expected = {"total_bilirubin": ("30.8", "HIGH"), "alt": ("78", "HIGH"), "albumin": ("38", "WITHIN"),
+                "alp": ("132", "WITHIN"), "ggt": (None, "MISSING")}
+    for found in (values("scan.png", scan), values("photo.jpg", cv2.imencode(".jpg", tilted)[1].tobytes())):
+        assert {k: found[k] for k in expected} == expected
+
+
+def test_vercel_without_a_database_says_what_to_do(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    monkeypatch.setattr(get_settings(), "vercel", True)
+    get_repository.cache_clear()
+    r = TestClient(app).post("/api/auth/login", json={"email": "a@example.com", "password": "password123"})
+    get_repository.cache_clear()
+    assert r.status_code == 503 and "MONGODB_URI" in r.json()["detail"]
+
+
 def test_highlight_only_for_imaging(client, auth):
     lab = _upload(client, auth, "blood_test", SAMPLES / "blood_test_report.pdf").json()
     assert client.get(f"/api/analyses/{lab['id']}/highlight.png", headers=auth).status_code == 404
@@ -135,7 +221,7 @@ def test_five_analysis_options(client):
 
 
 def test_login_is_locked_after_five_wrong_passwords(client):
-    body = {"name": "L", "email": "lock@example.com", "password": "password123"}
+    body = {"name": "L", "email": _email(), "password": "password123"}
     client.post("/api/auth/register", json=body)
     login = {"email": body["email"], "password": "wrong-pass"}
     assert [client.post("/api/auth/login", json=login).status_code for _ in range(6)] == [401] * 5 + [429]
@@ -153,7 +239,7 @@ def test_ultrasound_model_rejects_unfamiliar_images(client, auth):
     from app.services.imaging.models import get_model
 
     if get_model(Modality.ULTRASOUND).status != "trained":
-        pytest.skip("needs PyTorch and the trained ultrasound model")
+        pytest.skip("needs the trained ultrasound model")
     noise = cv2.imencode(".png", np.random.default_rng(0).integers(0, 180, (300, 300), np.uint8))[1].tobytes()
     r = client.post("/api/analyses", headers=auth, data={"category": "imaging", "modality": "ultrasound"},
                     files=[("files", ("noise.png", noise))])
@@ -174,7 +260,6 @@ def test_zip_bomb_is_not_unpacked(client, auth):
 
 def test_gemini_reply_is_checked(client, auth, monkeypatch):
     """The Gemini path with a stand-in for the API call: good, unsafe, incomplete and failed replies."""
-    from app.core.config import get_settings
     from app.services.explanation import service
 
     def explain(edit=lambda reply: reply):
