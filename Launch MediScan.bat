@@ -7,5 +7,5 @@ if exist "backend\.venv\Scripts\pythonw.exe" (
     start "" "backend\.venv\Scripts\pythonw.exe" "launcher\mediscan_launcher.py"
     exit /b
 )
-echo Python 3.10+ was not found. Install it from https://www.python.org/downloads/ and tick "Add to PATH".
+echo Python 3.12+ was not found. Install it from https://www.python.org/downloads/ and tick "Add to PATH".
 pause

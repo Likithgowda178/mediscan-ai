@@ -1,6 +1,6 @@
 """MediScan AI Launcher — one window to set up, start, monitor and stop the app.
 
-Double-click "Launch MediScan.bat" in the project root (or run this file with Python 3.10+).
+Double-click "Launch MediScan.bat" in the project root (or run this file with Python 3.12+).
 Uses only the standard library (tkinter), so it works before the backend venv exists.
 
   * Run setup  -> creates backend/.venv, installs Python + npm packages, generates the
@@ -313,21 +313,22 @@ class Launcher(tk.Tk):
         if not missing and not force:
             return True
         self.write("Running setup: " + (", ".join(missing) if missing else "re-checking everything"), "info")
-        if "venv" in missing and not self._run([sys.executable, "-m", "venv", str(BACKEND / ".venv")],
-                                               BACKEND, "Create virtual environment"):
+        if "venv" in missing and sys.version_info < (3, 12):
+            self.write(f"Python 3.12 or newer is needed, but this is {sys.version.split()[0]}. "
+                       "Install it from https://www.python.org/downloads/ and start the launcher again.", "err")
             return False
-        if ("venv" in missing or "python packages" in missing or force) and not self._run(
-                [str(VENV_PY), "-m", "pip", "install", "-r", "requirements.txt"], BACKEND, "Python packages"):
-            return False
-        if ("npm packages" in missing or force) and not self._run(
-                [NPM, "install", "--no-fund", "--no-audit"], FRONTEND, "npm packages"):
-            return False
-        if "sample files" in missing and not self._run(
-                [str(VENV_PY), str(ROOT / "ml_pipelines" / "fixtures" / "generate_fixtures.py")], ROOT,
-                "Synthetic sample files"):
-            return False
-        if "Random Forest model" in missing and not self._run(
-                [str(VENV_PY), "train_rf.py"], ROOT / "ml_pipelines" / "random_forest", "Random Forest training"):
+        rf_dir = ROOT / "ml_pipelines" / "random_forest"
+        fixtures = ROOT / "ml_pipelines" / "fixtures" / "generate_fixtures.py"
+        steps = [  # (needed?, command, folder, name shown in the log)
+            ("venv" in missing, [sys.executable, "-m", "venv", str(BACKEND / ".venv")], BACKEND,
+             "Create virtual environment"),
+            (force or bool({"venv", "python packages"} & set(missing)),
+             [str(VENV_PY), "-m", "pip", "install", "-r", "requirements.txt"], BACKEND, "Python packages"),
+            (force or "npm packages" in missing, [NPM, "install", "--no-fund", "--no-audit"], FRONTEND, "npm packages"),
+            ("sample files" in missing, [str(VENV_PY), str(fixtures)], ROOT, "Synthetic sample files"),
+            ("Random Forest model" in missing, [str(VENV_PY), "train_rf.py"], rf_dir, "Random Forest training"),
+        ]
+        if not all(self._run(cmd, cwd, label) for needed, cmd, cwd, label in steps if needed):
             return False
         self.write("Setup complete.", "ok")
         return True

@@ -1,3 +1,10 @@
+import io
+import json
+import zipfile
+
+import cv2
+import numpy as np
+import pytest
 from conftest import SAMPLES
 
 
@@ -125,3 +132,83 @@ def test_five_analysis_options(client):
     assert [o["pipeline"] for o in opts] == [f"Pipeline {n}" for n in range(1, 6)]
     assert {(o["category"], o["modality"]) for o in opts} == {
         ("blood_test", None), ("lft", None), ("imaging", "ultrasound"), ("imaging", "ct"), ("imaging", "mri")}
+
+
+def test_login_is_locked_after_five_wrong_passwords(client):
+    body = {"name": "L", "email": "lock@example.com", "password": "password123"}
+    client.post("/api/auth/register", json=body)
+    login = {"email": body["email"], "password": "wrong-pass"}
+    assert [client.post("/api/auth/login", json=login).status_code for _ in range(6)] == [401] * 5 + [429]
+    assert client.post("/api/auth/login", json={**login, "password": body["password"]}).status_code == 429
+
+
+def test_pictures_that_are_not_scans_are_rejected(client, auth):
+    for modality in ("ultrasound", "ct", "mri"):
+        r = _upload(client, auth, "imaging", SAMPLES / "lft_report_scan.png", modality=modality)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "not_a_scan"
+
+
+def test_ultrasound_model_rejects_unfamiliar_images(client, auth):
+    from app.schemas.models import Modality
+    from app.services.imaging.models import get_model
+
+    if get_model(Modality.ULTRASOUND).status != "trained":
+        pytest.skip("needs PyTorch and the trained ultrasound model")
+    noise = cv2.imencode(".png", np.random.default_rng(0).integers(0, 180, (300, 300), np.uint8))[1].tobytes()
+    r = client.post("/api/analyses", headers=auth, data={"category": "imaging", "modality": "ultrasound"},
+                    files=[("files", ("noise.png", noise))])
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "not_this_scan_type"
+    # the synthetic sample is ultrasound-like, but not like the real training scans
+    img = _upload(client, auth, "imaging", SAMPLES / "ultrasound_sample.png", modality="ultrasound").json()["imaging"]
+    assert img["unfamiliar"] and img["low_confidence"] and img["experimental"]
+
+
+def test_zip_bomb_is_not_unpacked(client, auth):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("slice.dcm", bytes(64 * 1024 * 1024))
+    r = client.post("/api/analyses", headers=auth, data={"category": "imaging", "modality": "ct"},
+                    files=[("files", ("bomb.zip", buf.getvalue()))])
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_dicom"
+
+
+def test_gemini_reply_is_checked(client, auth, monkeypatch):
+    """The Gemini path with a stand-in for the API call: good, unsafe, incomplete and failed replies."""
+    from app.core.config import get_settings
+    from app.services.explanation import service
+
+    def explain(edit=lambda reply: reply):
+        def fake(prompt: str) -> str:
+            facts = json.loads(prompt.split("\n", 1)[1])["lab_results"]
+            words = {"HIGH": "is above the range", "LOW": "is below the range", "WITHIN": "is within the range",
+                     "MISSING": "was not found"}
+            return json.dumps(edit({"summary": "Some values are outside their range. Please talk to a doctor.",
+                                    "items": [{"key": f["key"], "text": f"Your {f['name']} {words[f['flag']]}."}
+                                              for f in facts], "imaging_note": None, "ml_note": None}))
+        monkeypatch.setattr(service, "_call_gemini", fake)
+        return _upload(client, auth, "lft", SAMPLES / "lft_report.pdf").json()["explanation"]
+
+    monkeypatch.setattr(get_settings(), "gemini_api_key", "test-key")
+    good = explain()
+    assert good["source"] == "gemini" and not good["safety_filtered"]
+
+    unsafe = explain(lambda r: {**r, "items": [{**i, "text": "This is normal."} for i in r["items"]]})
+    assert unsafe["source"] == "fallback" and unsafe["safety_filtered"]
+    assert explain(lambda r: {**r, "items": r["items"][:-1]})["source"] == "fallback"
+    assert explain(lambda r: ["not", "an", "object"])["source"] == "fallback"
+
+    def broken(_prompt):
+        raise TimeoutError
+    monkeypatch.setattr(service, "_call_gemini", broken)
+    failed = _upload(client, auth, "lft", SAMPLES / "lft_report.pdf")
+    assert failed.status_code == 201 and failed.json()["explanation"]["source"] == "fallback"
+
+
+def test_template_texts_pass_the_safety_filter(client, auth):
+    from app.services.explanation.safety import contradicts_flag, find_violations
+
+    for category, name in (("lft", "lft_report.pdf"), ("blood_test", "blood_test_report.pdf")):
+        exp = _upload(client, auth, category, SAMPLES / name).json()["explanation"]
+        assert not find_violations(exp["summary"])
+        for item in exp["items"]:
+            assert not find_violations(item["text"]) and not contradicts_flag(item["text"], item["flag"]), item

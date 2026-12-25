@@ -40,8 +40,12 @@ if TORCH_AVAILABLE:
             self.head = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Dropout(0.4),
                                       nn.Linear(128, n_classes))
 
+        def embed(self, x):
+            """The 128 pooled features, also used to measure how familiar an image is."""
+            return self.head[:2](self.features(x))
+
         def forward(self, x):
-            return self.head(self.features(x))
+            return self.head[2:](self.embed(x))
 
 
 def build_model(n_classes: int = 2):

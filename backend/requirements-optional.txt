@@ -1,9 +1,12 @@
 # Optional heavy dependencies. The app runs without them (safe fallbacks are used).
 #
 # PyTorch: needed to TRAIN the imaging CNNs and to run trained CNN weights at inference.
-#   CPU-only install (smaller):  pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-torch>=2.3
-torchvision>=0.18
+#   CPU-only install (smaller):  pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0
 
-# EasyOCR: alternative OCR engine for scanned/image lab reports (pulls in torch).
+# Only for ml_pipelines/imaging/prepare_datasets.py (Byra .mat and LiTS .nii files)
+scipy==1.18.1
+nibabel>=5.3
+
+# EasyOCR: alternative OCR engine for scanned/image lab reports.
 easyocr>=1.7

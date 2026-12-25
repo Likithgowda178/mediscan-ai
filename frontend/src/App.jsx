@@ -1,10 +1,13 @@
+import { lazy, Suspense } from "react";
 import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./auth.jsx";
 import Login from "./pages/Login.jsx";
 import Analyze from "./pages/Analyze.jsx";
-import Results from "./pages/Results.jsx";
-import History from "./pages/History.jsx";
 import Models from "./pages/Models.jsx";
+
+// These two pages use the chart library, so they load only when first opened.
+const Results = lazy(() => import("./pages/Results.jsx"));
+const History = lazy(() => import("./pages/History.jsx"));
 
 function Protected({ children }) {
   const { user, ready } = useAuth();
@@ -47,6 +50,7 @@ export default function App() {
         )}
       </header>
       <main>
+        <Suspense fallback={<div className="page center muted">Loading…</div>}>
         <Routes>
           <Route path="/login" element={user ? <Navigate to="/analyze" replace /> : <Login />} />
           <Route path="/analyze" element={<Protected><Analyze /></Protected>} />
@@ -55,6 +59,7 @@ export default function App() {
           <Route path="/models" element={<Protected><Models /></Protected>} />
           <Route path="*" element={<Navigate to={user ? "/analyze" : "/login"} replace />} />
         </Routes>
+        </Suspense>
       </main>
       <footer className="footer">
         MediScan AI is an informational mini-project, not a medical device. It does not diagnose or

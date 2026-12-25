@@ -2,6 +2,7 @@
 
 MongoDB Atlas is used when MONGODB_URI is set. Otherwise a thread-safe local JSON
 file store is used so the project runs end-to-end on a laptop with no services.
+The JSON file is read once at start-up; after that, reads come from memory.
 Both implementations expose the same interface and always scope analyses by user_id.
 """
 
@@ -12,7 +13,6 @@ import threading
 from abc import ABC, abstractmethod
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
 
 from app.core.config import get_settings
 
@@ -47,59 +47,49 @@ class LocalJsonRepository(Repository):
 
     def __init__(self, path: Path):
         self.path = path
-        self._lock = threading.RLock()
-        if not self.path.exists():
-            self._write({"users": [], "analyses": []})
+        self._lock = threading.Lock()
+        self._data: dict[str, list[dict]] = {"users": [], "analyses": []}
+        if path.exists():
+            self._data = json.loads(path.read_text(encoding="utf-8"))
 
-    def _read(self) -> dict[str, list[dict[str, Any]]]:
-        with self._lock:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-
-    def _write(self, data: dict) -> None:
-        with self._lock:
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
-            tmp.replace(self.path)
+    def _save(self, table: str, items: list[dict]) -> None:
+        """Write the file first (via a temporary file), then switch the copy in memory."""
+        data = {**self._data, table: items}
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        tmp.replace(self.path)
+        self._data = data
 
     def create_user(self, user: dict) -> dict:
         with self._lock:
-            data = self._read()
-            data["users"].append(user)
-            self._write(data)
+            self._save("users", [*self._data["users"], user])
         return user
 
     def get_user_by_email(self, email: str) -> dict | None:
-        return next((u for u in self._read()["users"] if u["email"] == email), None)
+        return next((u for u in self._data["users"] if u["email"] == email), None)
 
     def get_user_by_id(self, user_id: str) -> dict | None:
-        return next((u for u in self._read()["users"] if u["id"] == user_id), None)
+        return next((u for u in self._data["users"] if u["id"] == user_id), None)
 
     def insert_analysis(self, analysis: dict) -> dict:
         with self._lock:
-            data = self._read()
-            data["analyses"].append(analysis)
-            self._write(data)
+            self._save("analyses", [*self._data["analyses"], analysis])
         return analysis
 
     def get_analysis(self, user_id: str, analysis_id: str) -> dict | None:
-        return next(
-            (a for a in self._read()["analyses"] if a["id"] == analysis_id and a["user_id"] == user_id),
-            None,
-        )
+        return next((a for a in self.list_analyses(user_id) if a["id"] == analysis_id), None)
 
     def list_analyses(self, user_id: str) -> list[dict]:
-        items = [a for a in self._read()["analyses"] if a["user_id"] == user_id]
+        items = [a for a in self._data["analyses"] if a["user_id"] == user_id]
         return sorted(items, key=lambda a: a["created_at"], reverse=True)
 
     def delete_analysis(self, user_id: str, analysis_id: str) -> bool:
         with self._lock:
-            data = self._read()
-            before = len(data["analyses"])
-            data["analyses"] = [
-                a for a in data["analyses"] if not (a["id"] == analysis_id and a["user_id"] == user_id)
-            ]
-            self._write(data)
-            return len(data["analyses"]) < before
+            keep = [a for a in self._data["analyses"] if (a["user_id"], a["id"]) != (user_id, analysis_id)]
+            deleted = len(keep) < len(self._data["analyses"])
+            if deleted:
+                self._save("analyses", keep)
+            return deleted
 
 
 class MongoRepository(Repository):

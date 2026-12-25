@@ -41,7 +41,7 @@ Requirement numbers below follow the Phase 1 presentation (FR1–FR16).
 | FR1 registration & login | `backend/app/routers/auth.py`, PBKDF2 hashing + JWT (`core/security.py`) |
 | FR2 select one of five analysis types | `routers/meta.py` (`options`: Pipelines 1–5); `frontend/src/pages/Analyze.jsx` (upload locked until chosen) |
 | FR3 upload reports and images / DICOM | `services/file_validation.py` (PDF/JPG/PNG reports; PNG/JPG, `.dcm` series or ZIP for CT/MRI) |
-| FR4 reject files that don't match the type | extension **and** magic-byte checks (`file_validation.py`); DICOM Modality tag mismatch → `modality_mismatch` (`imaging/preprocess.py`); LFT/Blood-test cross-check |
+| FR4 reject files that don't match the type | extension **and** magic-byte checks (`file_validation.py`); DICOM Modality tag mismatch → `modality_mismatch`, and pages or blank pictures → `not_a_scan` (`imaging/preprocess.py`); images unlike the ultrasound training scans → rejected or marked inconclusive (`imaging/pipeline.py`); LFT/Blood-test cross-check |
 | FR5 extract names, values, units, ranges | `services/lab/extraction.py` (PyMuPDF words / Tesseract / EasyOCR, with bounding boxes) + `parser.py` |
 | FR6 standardize units | `services/lab/units.py` + `conversions` in `app/config/*.json` (supported units only) |
 | FR7 validate with separate Blood / LFT configs | `services/lab/rules.py`; `app/config/blood_test.json` and `lft.json` |
@@ -79,7 +79,8 @@ sample_data/        synthetic test files (fictitious, safe to share)
 
 ## 3. Setup and run (Windows / PowerShell)
 
-Prerequisites: **Python 3.10+** and **Node.js 18+**.
+Prerequisites: **Python 3.12+** (developed on 3.13) and **Node.js 18+**. `requirements.txt` pins exact versions,
+because the saved Random Forest only loads with the scikit-learn version that made it.
 
 ### Easiest: the launcher
 Double-click **`Launch MediScan.bat`** in the project root. The launcher window:
@@ -101,7 +102,10 @@ python -m venv .venv
 copy .env.example .env          # optional: edit to add MongoDB Atlas URI / Gemini key
 cd ..
 
-# Synthetic sample files + Random Forest (trained on synthetic data until you supply ILPD)
+# Optional: the trained ultrasound CNN needs PyTorch
+backend\.venv\Scripts\python -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+
+# Only if they are missing: synthetic sample files and the Random Forest
 backend\.venv\Scripts\python ml_pipelines\fixtures\generate_fixtures.py
 backend\.venv\Scripts\python ml_pipelines\random_forest\train_rf.py
 
@@ -119,6 +123,7 @@ npm run dev                      # http://localhost:5173
 ```
 
 Register an account, choose one of the five analysis types, then upload a file from `sample_data/`.
+For an ultrasound demo use `Real_Sample_Reports/03_Ultrasound/test_patients/`: the model has never seen those patients.
 
 ### What works with zero configuration
 
@@ -128,8 +133,9 @@ Register an account, choose one of the five analysis types, then upload a file f
 | Explanations | deterministic templates | set `GEMINI_API_KEY` |
 | Digital PDF lab reports | ✅ PyMuPDF | — |
 | Scanned PDFs / JPG / PNG reports | clear error message | install [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) (set `TESSERACT_CMD` if not on PATH) or `pip install easyocr` |
-| Random Forest | trained on **synthetic** ILPD-shaped data (flagged in UI) | `train_rf.py --data path\to\ilpd.csv` |
-| Imaging CNNs | **demo baseline** heuristic (flagged "DEMO MODE" everywhere) | train with `ml_pipelines/imaging` (needs PyTorch) |
+| Random Forest | ✅ trained on ILPD (real public data) | — |
+| Ultrasound CNN | **demo baseline** heuristic if PyTorch is missing | install PyTorch; the trained weights are in `ml_pipelines/artifacts` |
+| CT and MRI CNNs | **demo baseline** heuristic (flagged "DEMO MODE" everywhere) | train with `ml_pipelines/imaging` |
 
 `GET /api/health` (and the **Models** page) shows which components are active.
 
@@ -138,23 +144,38 @@ Create a free cluster, add a database user, allow your IP, and put the connectio
 `MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority`.
 Collections `users` and `analyses` and their indexes are created automatically. Every analysis query is scoped by `user_id`.
 
+### Gemini
+Copy `backend/.env.example` to `backend/.env`, create a key at https://aistudio.google.com/apikey and set `GEMINI_API_KEY`.
+The default model is `gemini-3.8-flash`, because Google no longer offers the 2.5 models to new projects. Restart the
+backend, run one analysis, and check that the explanation is tagged "AI-written" and not "Template".
+
 ## 4. Training the models with real data
 
-**Random Forest (ILPD):** download the Indian Liver Patient Dataset (UCI ML Repository, id 225) as CSV, then:
+**Random Forest (ILPD):** the Indian Liver Patient Dataset (UCI ML Repository, id 225) is in `ml_pipelines/data/ilpd.csv`:
 ```powershell
 backend\.venv\Scripts\python ml_pipelines\random_forest\train_rf.py --data ml_pipelines\data\ilpd.csv
 ```
 It cleans the data, does a stratified 70/15/15 split, median imputation (fitted on train only), importance-based
 feature selection, a small validation grid search, and then reports held-out **accuracy, precision, recall, F1,
-ROC-AUC, confusion matrix and feature importance** (`ml_pipelines/artifacts/rf_metrics.json`). The target is the dataset's own label, never the range flags.
+ROC-AUC, confusion matrix and feature importance**, plus 5x5 cross-validation (`ml_pipelines/artifacts/rf_metrics.json`). The target is the dataset's own label, never the range flags.
 
 **Imaging CNNs** (PyTorch: `pip install -r backend/requirements-optional.txt`):
 ```powershell
 backend\.venv\Scripts\python ml_pipelines\imaging\prepare_datasets.py byra --src <byra .mat> --out ml_pipelines\data\ultrasound
-backend\.venv\Scripts\python ml_pipelines\imaging\train_imaging_cnn.py --modality ultrasound --manifest ml_pipelines\data\ultrasound\manifest.csv
+backend\.venv\Scripts\python ml_pipelines\imaging\train_imaging_cnn.py --modality ultrasound --manifest ml_pipelines\data\ultrasound\manifest.csv --folds 5
 ```
-Use `lits` → `--modality ct` and `chaos` → `--modality mri` the same way. Splits are **patient-level** (`GroupShuffleSplit`)
+`--folds 5` adds patient-level cross-validation (about 20 extra minutes on a CPU). Use `lits` → `--modality ct` and `chaos` → `--modality mri` the same way. Splits are **patient-level** (`GroupShuffleSplit`)
 and training uses the exact backend preprocessing functions. Restart the backend to load new weights.
+
+### How good are the models?
+
+| Model | One held-out test split | Cross-validation | Always giving the common answer |
+|---|---|---|---|
+| Random Forest (ILPD) | 75.6% accuracy, ROC-AUC 0.78 | **67.2%** accuracy, ROC-AUC 0.73 | 71.2% |
+| Ultrasound CNN (Byra) | 96.7% accuracy (9 patients) | **71.1%** accuracy, ROC-AUC 0.80; 39 of 55 patients right, 2 of 17 normal patients | 69.1% |
+
+The cross-validation figures are the fairer estimate, so both models stay labelled experimental. A pre-trained network
+and more normal patients are the most promising next steps for ultrasound.
 
 ## 5. Tests
 
@@ -162,17 +183,21 @@ and training uses the exact backend preprocessing functions. Restart the backend
 cd backend
 .\.venv\Scripts\python -m pytest -q
 ```
-Covers parsing variants, deterministic flags and boundaries, supported-only unit conversion, MISSING/UNREADABLE handling,
-default-vs-printed ranges, alias collisions (MCH/MCHC, Albumin/A-G ratio), the LLM safety filter, auth, user scoping,
-selection-first/type-mismatch rejection, DICOM modality mismatch, the five analysis options, all three imaging
-pipelines with their visual highlights, evidence images, trends and PDF export.
+31 tests cover parsing variants, values marked High/Low, unit spellings, footnotes, report dates, deterministic flags and
+boundaries, MISSING/UNREADABLE handling, default-vs-printed ranges, alias collisions (MCH/MCHC, Albumin/A-G ratio), the
+LLM safety filter, the Gemini path (with a stand-in for the API), auth and login lock, user scoping, type-mismatch and
+not-a-scan rejection, DICOM modality mismatch, ZIP bombs, the five analysis options, all three imaging pipelines with
+their visual highlights, evidence images, trends and PDF export.
+
+On the 14 real sample reports with supported tests, 168 of 171 printed values are flagged correctly, 3 (on the photographed
+report) are marked unreadable and none is misread. These reports were used to fix the parser, so try new ones as well.
 
 ## 6. API summary
 
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/auth/register`, `/api/auth/login` | JWT auth |
-| GET | `/api/meta/categories` | categories, modalities, allowed file types |
+| GET | `/api/meta/categories` | the five analysis options and their allowed file types |
 | POST | `/api/analyses` | multipart: `category`, `modality`, `age`, `sex`, `mri_sequence`, `files[]` |
 | GET | `/api/analyses`, `/api/analyses/{id}` | history and full result |
 | GET | `/api/analyses/{id}/export.pdf` | PDF report |
@@ -183,11 +208,12 @@ pipelines with their visual highlights, evidence images, trends and PDF export.
 
 ## 7. Safety design (for the viva)
 
-1. **Selection-first:** the user picks one of five types: Blood Test, LFT, Ultrasound, CT Scan or MRI Scan (Pipelines 1–5). Files are checked by extension *and* content, and DICOM series by their Modality tag; mismatches are rejected, never re-routed.
+1. **Selection-first:** the user picks one of five types: Blood Test, LFT, Ultrasound, CT Scan or MRI Scan (Pipelines 1–5). Files are checked by extension *and* content, DICOM series by their Modality tag, and pictures for being a scan at all; mismatches are rejected, never re-routed.
 2. **Deterministic flags:** `value < low → LOW`, `value > high → HIGH`, else `WITHIN`. The printed range wins; a documented default range is used only if none is printed (and labelled "default").
-3. **No guessing:** missing tests → `MISSING`; unparseable or low-OCR-confidence values → `UNREADABLE`; unknown units → `UNSUPPORTED_UNIT`; implausible values (likely OCR errors) are not flagged.
-4. **Grounded LLM:** Gemini receives only validated JSON and returns text. Output is rejected (template used instead) if it diagnoses, prescribes, mentions dosing, contradicts a flag, or is incomplete.
-5. **Model honesty:** imaging and RF outputs show confidence against a threshold, low-confidence warnings, experimental tags, and loud DEMO / SYNTHETIC labels when no real model is trained. Imaging highlights show what the model reacted to (occlusion sensitivity), never a lesion boundary.
+3. **No guessing:** missing tests → `MISSING`; unparseable or low-OCR-confidence values → `UNREADABLE`; unknown units → `UNSUPPORTED_UNIT`; implausible values, or an OCR-read range far from the usual one (likely a lost decimal point), are not flagged.
+4. **Grounded LLM:** Gemini receives only validated JSON and returns text. Output is rejected (template used instead) if it names a disease, prescribes, mentions dosing, says no doctor is needed, gives a value any status other than its flag, or is incomplete.
+5. **Model honesty:** imaging and RF outputs show confidence against a threshold, low-confidence and unfamiliar-image warnings, experimental tags, and loud DEMO / SYNTHETIC labels when no real model is trained. Imaging highlights show what the model reacted to (occlusion sensitivity), never a lesion boundary.
 6. **Disclaimer** on every results page and in every PDF.
+7. **Accounts:** PBKDF2 password hashes, five wrong passwords lock an account for 5 minutes, and uploads stay in `backend/storage/`, which must not be shared or committed.
 
 *All files in `sample_data/` and `ml_pipelines/data/synthetic_ilpd.csv` are synthetic and fictitious.*

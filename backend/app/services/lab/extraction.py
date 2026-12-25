@@ -1,4 +1,4 @@
-﻿"""Document text extraction with positions (for evidence highlighting).
+"""Document text extraction with positions (for evidence highlighting).
 
 * Digital PDFs  -> PyMuPDF word boxes (exact, no OCR).
 * Scanned PDFs  -> page rendered to an image -> OCR.
@@ -12,6 +12,7 @@ overlay them directly.
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -107,35 +108,22 @@ def _easyocr_reader():
     return easyocr.Reader(["en"], gpu=False, verbose=False)
 
 
-def _tesseract_ready() -> bool:
+@lru_cache
+def available_ocr_engines() -> tuple[str, ...]:
+    """Checked once per run, because the check starts the Tesseract program."""
+    engines = []
+    if importlib.util.find_spec("easyocr"):
+        engines.append("easyocr")
     try:
         import pytesseract
 
-        s = get_settings()
-        if s.tesseract_cmd:
-            pytesseract.pytesseract.tesseract_cmd = s.tesseract_cmd
+        if cmd := get_settings().tesseract_cmd:
+            pytesseract.pytesseract.tesseract_cmd = cmd
         pytesseract.get_tesseract_version()
-        return True
-    except Exception:
-        return False
-
-
-def _easyocr_ready() -> bool:
-    try:
-        import easyocr  # noqa: F401
-
-        return True
-    except Exception:
-        return False
-
-
-def available_ocr_engines() -> list[str]:
-    engines = []
-    if _easyocr_ready():
-        engines.append("easyocr")
-    if _tesseract_ready():
         engines.append("tesseract")
-    return engines
+    except Exception:
+        log.info("Tesseract is not available")
+    return tuple(engines)
 
 
 def _choose_engine() -> str:
@@ -143,7 +131,7 @@ def _choose_engine() -> str:
     avail = available_ocr_engines()
     if pref in avail:
         return pref
-    if pref != "auto" and pref not in avail:
+    if pref != "auto":
         log.warning("OCR engine %s not available; falling back to %s", pref, avail)
     if avail:
         return avail[0]
@@ -197,11 +185,20 @@ def decode_image(data: bytes) -> np.ndarray:
     return img
 
 
+def _horizontal_words(page) -> list[tuple]:
+    """(x0, y0, x1, y1, word, ...) without vertical margin text, which would mix into the table rows."""
+    import pymupdf
+
+    vertical = [pymupdf.Rect(line["bbox"]) for block in page.get_text("dict", flags=0)["blocks"]
+                for line in block.get("lines", []) if abs(line["dir"][0]) < 0.1]
+    return [w for w in page.get_text("words") if not any(pymupdf.Rect(w[:4]) in v for v in vertical)]
+
+
 def extract_pdf(data: bytes) -> ExtractedDocument:
-    import pymupdf as fitz
+    import pymupdf
 
     try:
-        doc = fitz.open(stream=data, filetype="pdf")
+        doc = pymupdf.open(stream=data, filetype="pdf")
     except Exception as exc:
         raise PipelineError("The PDF could not be opened. Is it corrupted or password-protected?", "bad_pdf") from exc
     if doc.needs_pass:
@@ -211,14 +208,14 @@ def extract_pdf(data: bytes) -> ExtractedDocument:
     methods: set[str] = set()
     warnings: list[str] = []
     for pno, page in enumerate(doc, start=1):
-        raw = page.get_text("words")  # x0, y0, x1, y1, word, block, line, wordno
+        raw = _horizontal_words(page)
         if len(raw) >= 5:
             z = EVIDENCE_ZOOM
             words = [Word(w[4], w[0] * z, w[1] * z, w[2] * z, w[3] * z, 1.0) for w in raw]
             rows.extend(group_rows(words, pno))
             methods.add("pymupdf")
         else:
-            pix = page.get_pixmap(matrix=fitz.Matrix(EVIDENCE_ZOOM, EVIDENCE_ZOOM))
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(EVIDENCE_ZOOM, EVIDENCE_ZOOM))
             img = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)
             img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR if pix.n == 3 else cv2.COLOR_RGBA2BGR)
             page_rows, engine = ocr_image(img, pno)
@@ -254,12 +251,12 @@ def extract_document(data: bytes, ext: str) -> ExtractedDocument:
 def render_evidence_page(data: bytes, ext: str, page: int) -> bytes:
     """PNG of one page in the same pixel frame as the stored bounding boxes."""
     if ext == ".pdf":
-        import pymupdf as fitz
+        import pymupdf
 
-        doc = fitz.open(stream=data, filetype="pdf")
+        doc = pymupdf.open(stream=data, filetype="pdf")
         if not 1 <= page <= doc.page_count:
             raise PipelineError("Page out of range.", "bad_page")
-        pix = doc[page - 1].get_pixmap(matrix=fitz.Matrix(EVIDENCE_ZOOM, EVIDENCE_ZOOM))
+        pix = doc[page - 1].get_pixmap(matrix=pymupdf.Matrix(EVIDENCE_ZOOM, EVIDENCE_ZOOM))
         png = pix.tobytes("png")
         doc.close()
         return png

@@ -9,8 +9,11 @@ train-time and inference-time preprocessing are identical.
 from __future__ import annotations
 
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from io import BytesIO
+from typing import Any, BinaryIO, NamedTuple
 
 import cv2
 import numpy as np
@@ -22,6 +25,8 @@ CT_WINDOW_LEVEL = 50     # HU — abdominal soft-tissue window
 CT_WINDOW_WIDTH = 350    # HU -> displays [-125, 225]
 CT_TARGET_SPACING_MM = 1.0
 MAX_SLICES = 16
+MAX_DICOM_FILES = 3000
+MAX_DICOM_BYTES = 32 * 1024 * 1024   # one unzipped file; a normal CT slice is about 0.5 MB
 
 
 @dataclass
@@ -38,6 +43,9 @@ def decode_gray(data: bytes) -> np.ndarray:
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
     if img is None:
         raise PipelineError("The image could not be decoded. Is the file corrupted?", "bad_image")
+    if (img > 200).mean() > 0.5 or img.std() < 1:  # scans are mostly dark; a page is mostly white
+        raise PipelineError("This picture looks like a document or a blank image, not a scan. "
+                            "Please check the file and the selected type.", "not_a_scan")
     return img
 
 
@@ -103,30 +111,36 @@ def check_dicom_modality(datasets, expected_tag: str) -> list[str]:
     return [f"DICOM Modality tag is {sorted(tags)}, not '{expected_tag}'; the modality could not be verified."]
 
 
-def load_dicom_datasets(files: list[tuple[str, bytes]]):
+class DicomSlice(NamedTuple):
+    header: Any                        # pydicom dataset without its pixels
+    open: Callable[[], BinaryIO]       # re-opens the file, to read the pixels later
+
+
+def read_dicom_headers(files: list[tuple[str, bytes]]) -> list[DicomSlice]:
+    """Read headers only. Pixels are decoded later, just for the slices that are analysed."""
     import pydicom
 
-    blobs: list[tuple[str, bytes]] = []
+    sources: list[Callable[[], BinaryIO]] = []
     for name, data in files:
         if name.lower().endswith(".zip"):
-            with zipfile.ZipFile(BytesIO(data)) as z:
-                for n in z.namelist():
-                    if not n.endswith("/"):
-                        blobs.append((n, z.read(n)))
+            archive = zipfile.ZipFile(BytesIO(data))
+            sources += [partial(archive.open, i) for i in archive.infolist()
+                        if not i.is_dir() and i.file_size <= MAX_DICOM_BYTES]  # also stops ZIP bombs
         else:
-            blobs.append((name, data))
+            sources.append(partial(BytesIO, data))
 
-    datasets = []
-    for name, data in blobs:
+    slices = []
+    for source in sources[:MAX_DICOM_FILES]:
         try:
-            ds = pydicom.dcmread(BytesIO(data))
-            if "PixelData" in ds:
-                datasets.append(ds)
-        except Exception:
+            with source() as fh:
+                header = pydicom.dcmread(fh, stop_before_pixels=True)
+        except Exception:  # not a DICOM file (DICOMDIR, notes, ...)
             continue
-    if not datasets:
+        if "Rows" in header:
+            slices.append(DicomSlice(header, source))
+    if not slices:
         raise PipelineError("No readable DICOM images were found in the upload.", "bad_dicom")
-    return datasets
+    return slices
 
 
 def _slice_position(ds) -> float:
@@ -136,9 +150,12 @@ def _slice_position(ds) -> float:
     return float(getattr(ds, "InstanceNumber", 0) or 0)
 
 
-def _pixels(ds) -> np.ndarray:
+def _pixels(item: DicomSlice) -> np.ndarray:
+    import pydicom
+
     try:
-        arr = ds.pixel_array.astype(np.float32)
+        with item.open() as fh:
+            arr = pydicom.dcmread(BytesIO(fh.read())).pixel_array.astype(np.float32)
     except Exception as exc:
         raise PipelineError(
             "DICOM pixel data could not be decoded (compressed transfer syntax not supported).",
@@ -200,25 +217,25 @@ def preprocess_ct(files: list[tuple[str, bytes]]) -> PreprocessedInput:
                       "not possible (no HU calibration or pixel spacing). Results are less reliable."],
         )
 
-    datasets = load_dicom_datasets(files)
-    warnings = check_dicom_modality(datasets, "CT")
-    datasets.sort(key=_slice_position)
-    sampled = evenly_sample(datasets)
+    series = read_dicom_headers(files)
+    warnings = check_dicom_modality([s.header for s in series], "CT")
+    series.sort(key=lambda s: _slice_position(s.header))
+    sampled = evenly_sample(series)
 
     slices, hu_slices = [], []
-    spacing = _pixel_spacing(sampled[0])
-    for ds in sampled:
-        slope = float(getattr(ds, "RescaleSlope", 1) or 1)
-        intercept = float(getattr(ds, "RescaleIntercept", 0) or 0)
-        hu = _pixels(ds) * slope + intercept
-        hu = resample_to_spacing(hu, _pixel_spacing(ds), CT_TARGET_SPACING_MM)
+    spacing = _pixel_spacing(sampled[0].header)
+    for item in sampled:
+        slope = float(getattr(item.header, "RescaleSlope", 1) or 1)
+        intercept = float(getattr(item.header, "RescaleIntercept", 0) or 0)
+        hu = _pixels(item) * slope + intercept
+        hu = resample_to_spacing(hu, _pixel_spacing(item.header), CT_TARGET_SPACING_MM)
         hu_slices.append(hu)
         slices.append(resize_square(ct_window(hu)))
     return PreprocessedInput(
         slices=slices,
         hu_slices=hu_slices,
         steps=[
-            f"Read {len(datasets)} DICOM slice(s); sorted by slice position",
+            f"Read {len(series)} DICOM slice(s); sorted by slice position",
             f"Sampled {len(sampled)} slice(s) from the central 60% of the series",
             "Converted pixels to Hounsfield units (RescaleSlope/Intercept)",
             f"Resampled in-plane to {CT_TARGET_SPACING_MM} mm spacing"
@@ -226,7 +243,7 @@ def preprocess_ct(files: list[tuple[str, bytes]]) -> PreprocessedInput:
             f"Applied HU window L={CT_WINDOW_LEVEL} / W={CT_WINDOW_WIDTH}",
             f"Resized to {INPUT_SIZE}x{INPUT_SIZE} and normalized to [0, 1]",
         ],
-        summary={"input": "dicom", "slices_total": len(datasets), "slices_analyzed": len(sampled),
+        summary={"input": "dicom", "slices_total": len(series), "slices_analyzed": len(sampled),
                  "pixel_spacing_mm": list(spacing) if spacing else None},
         warnings=warnings,
     )
@@ -272,30 +289,30 @@ def preprocess_mri(files: list[tuple[str, bytes]], requested_sequence: str | Non
             warnings=["Non-DICOM MRI image: sequence could not be verified from metadata."],
         )
 
-    datasets = load_dicom_datasets(files)
-    warnings = check_dicom_modality(datasets, "MR")
+    images = read_dicom_headers(files)
+    warnings = check_dicom_modality([i.header for i in images], "MR")
 
-    series: dict[str, list] = {}
-    for ds in datasets:
-        series.setdefault(str(getattr(ds, "SeriesInstanceUID", "single")), []).append(ds)
-    seqs = {uid: _infer_sequence(items[0]) for uid, items in series.items()}
+    series: dict[str, list[DicomSlice]] = {}
+    for item in images:
+        series.setdefault(str(getattr(item.header, "SeriesInstanceUID", "single")), []).append(item)
+    seqs = {uid: _infer_sequence(items[0].header) for uid, items in series.items()}
 
     chosen_uid = None
     if req in ("T1", "T2"):
         chosen_uid = next((u for u, s in seqs.items() if s == req), None)
         if chosen_uid is None:
             warnings.append(f"No {req} series found in the upload (found: "
-                            f"{sorted(set(str(s) for s in seqs.values()))}). Using the largest series.")
+                            f"{sorted({str(s) for s in seqs.values()})}). Using the largest series.")
     if chosen_uid is None:
         chosen_uid = max(series, key=lambda u: len(series[u]))
-    chosen = sorted(series[chosen_uid], key=_slice_position)
+    chosen = sorted(series[chosen_uid], key=lambda s: _slice_position(s.header))
     seq = seqs[chosen_uid] or "unknown"
     sampled = evenly_sample(chosen)
-    slices = [resize_square(mri_normalize(_pixels(ds))) for ds in sampled]
+    slices = [resize_square(mri_normalize(_pixels(item))) for item in sampled]
     return PreprocessedInput(
         slices=slices,
         steps=[
-            f"Read {len(datasets)} DICOM image(s) in {len(series)} series",
+            f"Read {len(images)} DICOM image(s) in {len(series)} series",
             f"Sequence selection: requested {req}, selected series with sequence {seq}",
             f"Sampled {len(sampled)} slice(s) from the central 60% of the series",
             "Percentile clipping (1-99) + z-score intensity normalization per slice",

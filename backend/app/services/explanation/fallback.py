@@ -70,7 +70,10 @@ def imaging_note(img: ImagingResult) -> str:
             f"{img.confidence:.0%}. ")
     if img.model_status == "demo_baseline":
         note += "This came from an untrained demo heuristic, so it has no clinical meaning. "
-    if img.low_confidence:
+    if img.unfamiliar:
+        note += ("The image looks different from the scans the model was trained on, so the result should be "
+                 "treated as inconclusive. ")
+    elif img.low_confidence:
         note += "The confidence is below the threshold, so the result should be treated as inconclusive. "
     if img.experimental:
         note += "This is an experimental component. "

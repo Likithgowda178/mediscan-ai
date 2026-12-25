@@ -10,17 +10,16 @@ from __future__ import annotations
 
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FuturesTimeout
+from functools import lru_cache
 
 from app.core.config import get_settings
-from app.schemas.models import Explanation, ImagingResult, LabSection, RFPrediction
+from app.schemas.models import Explanation, ImagingResult, LabResult, LabSection, RFPrediction
 from app.services.explanation.fallback import build_fallback, imaging_note, ml_note
-from app.services.explanation.safety import contradicts_flag, find_violations
+from app.services.explanation.safety import (claimed_statuses, contradicts_flag, contradicts_summary,
+                                              find_violations)
 from app.services.lab.rules import load_pipeline_config
 
 log = logging.getLogger(__name__)
-_pool = ThreadPoolExecutor(max_workers=2)
 
 SYSTEM_INSTRUCTION = """You are the explanation component of MediScan AI, a NON-DIAGNOSTIC health
 information tool. You explain results that have ALREADY been validated by deterministic rules
@@ -55,6 +54,7 @@ def _grounding(lab: LabSection | None, pipeline: str | None, imaging: ImagingRes
         g["imaging"] = {
             "modality": imaging.modality.value, "predicted_class": imaging.predicted_class,
             "confidence": imaging.confidence, "low_confidence": imaging.low_confidence,
+            "unfamiliar_image": imaging.unfamiliar,
             "experimental": imaging.experimental, "model_status": imaging.model_status,
             "warnings": imaging.warnings,
         }
@@ -64,14 +64,21 @@ def _grounding(lab: LabSection | None, pipeline: str | None, imaging: ImagingRes
     return g
 
 
-def _call_gemini(prompt: str) -> str:
+@lru_cache
+def _gemini_client():
     from google import genai
     from google.genai import types
 
     s = get_settings()
-    client = genai.Client(api_key=s.gemini_api_key)
-    resp = client.models.generate_content(
-        model=s.gemini_model,
+    return genai.Client(api_key=s.gemini_api_key,
+                        http_options=types.HttpOptions(timeout=s.gemini_timeout_seconds * 1000))
+
+
+def _call_gemini(prompt: str) -> str:
+    from google.genai import types
+
+    resp = _gemini_client().models.generate_content(
+        model=get_settings().gemini_model,
         contents=prompt,
         config=types.GenerateContentConfig(
             system_instruction=SYSTEM_INSTRUCTION,
@@ -82,62 +89,57 @@ def _call_gemini(prompt: str) -> str:
     return resp.text or ""
 
 
+def _ask_gemini(facts: dict) -> dict:
+    """Gemini's reply as plain text fields. Raises on any network problem or malformed reply."""
+    data = json.loads(_call_gemini("Explain these validated results for the user. Use ONLY this data:\n"
+                                   + json.dumps(facts, indent=1)))
+    return {"items": {str(it["key"]): str(it["text"]).strip() for it in data.get("items") or []},
+            **{k: str(data.get(k) or "").strip() for k in ("summary", "imaging_note", "ml_note")}}
+
+
+def _problems(reply: dict, results: dict[str, LabResult], imaging: ImagingResult | None) -> list[str]:
+    """Everything in the reply that is unsafe or disagrees with the deterministic facts."""
+    items, summary = reply["items"], reply["summary"]
+    found = [v for text in (summary, reply["imaging_note"], reply["ml_note"], *items.values())
+             for v in find_violations(text)]
+    found += [f"contradiction on {k}" for k, r in results.items() if contradicts_flag(items.get(k, ""), r.flag.value)]
+    if results and contradicts_summary(summary, {r.flag.value for r in results.values()}):
+        found.append("contradiction in summary")
+    if imaging and imaging.predicted_class != "normal" \
+            and "WITHIN" in claimed_statuses(f"{summary} {reply['imaging_note']}"):
+        found.append("contradiction on the scan result")
+    return found
+
+
 def generate_explanation(lab: LabSection | None, pipeline: str | None, imaging: ImagingResult | None,
                          rf: RFPrediction | None) -> Explanation:
-    s = get_settings()
-    if not s.gemini_api_key:
-        return build_fallback(lab, pipeline, imaging, rf,
-                              notes=["Template explanation (no Gemini API key configured)."])
+    def template(note: str) -> Explanation:
+        return build_fallback(lab, pipeline, imaging, rf, notes=[note])
 
-    grounding = _grounding(lab, pipeline, imaging, rf)
-    prompt = ("Explain these validated results for the user. Use ONLY this data:\n"
-              + json.dumps(grounding, indent=1))
+    if not get_settings().gemini_api_key:
+        return template("Template explanation (no Gemini API key configured).")
     try:
-        raw = _pool.submit(_call_gemini, prompt).result(timeout=s.gemini_timeout_seconds)
-        data = json.loads(raw)
-    except FuturesTimeout:
-        return build_fallback(lab, pipeline, imaging, rf, notes=["Gemini timed out; template explanation used."])
-    except Exception as exc:
+        reply = _ask_gemini(_grounding(lab, pipeline, imaging, rf))
+    except Exception as exc:  # no network, timeout, wrong key or model name, or a malformed reply
         log.warning("Gemini call failed: %s", exc)
-        return build_fallback(lab, pipeline, imaging, rf,
-                              notes=["Gemini was unavailable; template explanation used."])
+        return template("Gemini was unavailable; template explanation used.")
 
-    # ---- validate the LLM output against the deterministic facts
-    flags = {r.key: r for r in lab.results} if lab else {}
-    items, problems = [], []
-    seen = set()
-    for it in data.get("items", []) or []:
-        key = str(it.get("key", ""))
-        text = str(it.get("text", "")).strip()
-        if key not in flags or key in seen or not text:
-            continue
-        seen.add(key)
-        if contradicts_flag(text, flags[key].flag.value):
-            problems.append(f"contradiction on {key}")
-        problems += find_violations(text)
-        items.append({"key": key, "name": flags[key].name, "flag": flags[key].flag.value, "text": text})
+    results = {r.key: r for r in lab.results} if lab else {}
+    if problems := _problems(reply, results, imaging):
+        log.info("Gemini output rejected by the safety filter: %s", problems)
+        blocked = template("Gemini output was rejected by the safety filter; template explanation used.")
+        blocked.safety_filtered = True
+        return blocked
+    if not reply["summary"] or any(not reply["items"].get(k) for k in results):
+        return template("Gemini output was incomplete; template explanation used.")
 
-    summary = str(data.get("summary", "")).strip()
-    img_note = data.get("imaging_note") if imaging else None
-    rf_text = data.get("ml_note") if rf else None
-    for t in (summary, img_note or "", rf_text or ""):
-        problems += find_violations(t)
-
-    if problems or not summary or (lab and len(items) < len(flags)):
-        reason = "safety filter" if problems else "incomplete response"
-        log.info("Gemini output rejected (%s): %s", reason, problems)
-        fb = build_fallback(lab, pipeline, imaging, rf,
-                            notes=[f"Gemini output was rejected by the {reason}; template explanation used."])
-        fb.safety_filtered = bool(problems)
-        return fb
-
-    # Mandatory warnings are re-attached deterministically, never left to the LLM.
+    # Flags and missing notes are attached here, never left to the LLM.
     return Explanation(
         source="gemini",
-        model=s.gemini_model,
-        summary=summary,
-        items=items,
-        imaging_note=(str(img_note) if img_note else imaging_note(imaging)) if imaging else None,
-        ml_note=(str(rf_text) if rf_text else ml_note(rf)) if rf else None,
+        model=get_settings().gemini_model,
+        summary=reply["summary"],
+        items=[{"key": k, "name": r.name, "flag": r.flag.value, "text": reply["items"][k]} for k, r in results.items()],
+        imaging_note=(reply["imaging_note"] or imaging_note(imaging)) if imaging else None,
+        ml_note=(reply["ml_note"] or ml_note(rf)) if rf else None,
         notes=["Explanation generated by Gemini from validated data and checked by the safety filter."],
     )

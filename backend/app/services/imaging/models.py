@@ -8,6 +8,10 @@ Each modality has its OWN model (never shared weights):
 If trained weights (and PyTorch) are missing, a clearly labelled *demo baseline*
 heuristic runs instead so the end-to-end flow can be demonstrated. Its output is
 NOT a trained model prediction and is flagged as such everywhere it is shown.
+
+A trained model also stores what its training images look like in feature space, so an
+image that is unlike them is marked inconclusive, and one that is very unlike them (a CT
+slice uploaded as an ultrasound, for example) is rejected.
 """
 
 from __future__ import annotations
@@ -33,7 +37,6 @@ class ModalitySpec:
     labels: tuple[str, ...]
     weights_file: str
     display_name: str
-    experimental: bool
     dataset_context: str
     aggregation: str  # how per-slice probabilities are combined
 
@@ -41,14 +44,17 @@ class ModalitySpec:
 SPECS: dict[Modality, ModalitySpec] = {
     Modality.ULTRASOUND: ModalitySpec(
         ("normal", "fatty_liver"), "ultrasound_cnn.pt", "Ultrasound CNN (normal vs fatty liver)",
-        False, "Byra et al. 2018 B-mode liver ultrasound (NAFLD) dataset structure", "single"),
+        "Byra et al. 2018 B-mode liver ultrasound (NAFLD) dataset structure", "single"),
     Modality.CT: ModalitySpec(
         ("no_lesion_detected", "lesion_suspected"), "ct_cnn.pt", "CT slice CNN (lesion presence) — experimental",
-        True, "LiTS (Liver Tumor Segmentation) challenge, slice-level labels derived from masks", "max"),
+        "LiTS (Liver Tumor Segmentation) challenge, slice-level labels derived from masks", "max"),
     Modality.MRI: ModalitySpec(
         ("liver_not_in_slice", "liver_in_slice"), "mri_cnn.pt", "MRI slice CNN (liver presence) — experimental",
-        True, "CHAOS MR (T1-DUAL / T2-SPIR), slice-level labels derived from liver masks", "mean"),
+        "CHAOS MR (T1-DUAL / T2-SPIR), slice-level labels derived from liver masks", "mean"),
 }
+
+
+REJECT_FACTOR = 1.4   # times the largest distance seen among the training images
 
 
 def _sigmoid(x: float) -> float:
@@ -62,20 +68,36 @@ class TrainedModel:
     def __init__(self, path: Path, spec: ModalitySpec):
         import torch
 
-        ckpt = torch.load(path, map_location="cpu", weights_only=False)
-        self.labels = tuple(ckpt.get("class_labels", spec.labels))
+        ckpt = torch.load(path, map_location="cpu", weights_only=True)
+        self.labels = tuple(ckpt["class_labels"])
         self.model = build_model(len(self.labels))
         self.model.load_state_dict(ckpt["state_dict"])
-        self.model.eval()
-        self.metrics = ckpt.get("metrics", {})
+        self.model.eval().to(memory_format=torch.channels_last)   # same result, faster on a CPU
+        self.familiar = ckpt.get("familiar")   # feature mean, std and largest training distance
         self.name = f"{spec.display_name} [{path.name}]"
+
+    @staticmethod
+    def _tensor(slices: list[np.ndarray]):
+        import torch
+
+        x = torch.from_numpy(np.stack(slices)[:, None].astype(np.float32))
+        return x.to(memory_format=torch.channels_last)
 
     def predict_slices(self, pre: PreprocessedInput) -> np.ndarray:
         import torch
 
-        x = torch.from_numpy(np.stack(pre.slices)[:, None].astype(np.float32))
-        with torch.no_grad():
-            return torch.softmax(self.model(x), dim=1).numpy()
+        with torch.inference_mode():
+            return torch.softmax(self.model(self._tensor(pre.slices)), dim=1).numpy()
+
+    def unfamiliarity(self, pre: PreprocessedInput) -> float:
+        """Distance from the training images; above 1 the input is further away than all of them."""
+        import torch
+
+        if not self.familiar:
+            return 0.0
+        with torch.inference_mode():
+            z = (self.model.embed(self._tensor(pre.slices)) - self.familiar["mean"]) / self.familiar["std"]
+        return float(z.square().mean(dim=1).sqrt().mean()) / self.familiar["max_distance"]
 
 
 # ------------------------------------------------------------------ demo baselines
@@ -83,12 +105,14 @@ class DemoBaseline:
     """Untrained, hand-written image statistics. For pipeline demonstration ONLY."""
 
     status = "demo_baseline"
-    metrics: dict = {}
 
     def __init__(self, modality: Modality, spec: ModalitySpec):
         self.modality = modality
         self.labels = spec.labels
         self.name = f"Demo baseline heuristic ({modality.value}) — not a trained model"
+
+    def unfamiliarity(self, _pre: PreprocessedInput) -> float:
+        return 0.0   # nothing was trained, so there is nothing to compare with
 
     def predict_slices(self, pre: PreprocessedInput) -> np.ndarray:
         out = []

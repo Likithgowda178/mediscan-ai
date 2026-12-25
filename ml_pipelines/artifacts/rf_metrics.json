@@ -44,6 +44,23 @@
     ],
     "n": 86
   },
+  "cross_validation": {
+    "folds": 5,
+    "repeats": 5,
+    "majority_class_accuracy": 0.7123,
+    "accuracy": {
+      "mean": 0.6719,
+      "std": 0.0365
+    },
+    "f1": {
+      "mean": 0.7562,
+      "std": 0.0302
+    },
+    "roc_auc": {
+      "mean": 0.7251,
+      "std": 0.0382
+    }
+  },
   "best_params": {
     "n_estimators": 200,
     "max_depth": null,

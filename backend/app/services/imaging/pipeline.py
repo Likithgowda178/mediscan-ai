@@ -13,8 +13,9 @@ from dataclasses import dataclass
 
 from app.core.config import get_settings
 from app.schemas.models import ImagingHighlight, ImagingResult, Modality
+from app.services.errors import PipelineError
 from app.services.imaging.highlight import occlusion_map, render_overlay
-from app.services.imaging.models import SPECS, aggregate, get_model
+from app.services.imaging.models import REJECT_FACTOR, SPECS, aggregate, get_model
 from app.services.imaging.preprocess import (PreprocessedInput, preprocess_ct, preprocess_mri,
                                              preprocess_ultrasound)
 
@@ -53,22 +54,28 @@ def run_imaging_pipeline(modality: Modality, files: list[tuple[str, bytes]],
 
     pre = pipe.preprocess(files, mri_sequence)
     model = get_model(modality)
+    distance = model.unfamiliarity(pre)
+    if distance > REJECT_FACTOR:
+        raise PipelineError(f"This image does not look like a liver {pipe.label.lower()} image, so it was not "
+                            "analysed. Please check the file and the selected type.", "not_this_scan_type")
+    unfamiliar = distance > 1
     per_slice = model.predict_slices(pre)
     probs = aggregate(per_slice, spec.aggregation)
     labels = list(model.labels)
     top = int(probs.argmax())
     confidence = float(probs[top])
-    low = confidence < threshold
+    low = unfamiliar or confidence < threshold
 
     warnings = list(pre.warnings)
     if model.status == "demo_baseline":
         warnings.insert(0, "DEMO MODE: no trained weights were found for this modality, so an untrained "
                            "image-statistics heuristic produced this output. It is NOT a model prediction "
                            "and has no clinical meaning. Train a model with ml_pipelines/imaging to enable it.")
-    if spec.experimental:
-        warnings.append(f"Experimental / proposed component ({spec.dataset_context}). "
-                        "Not validated for clinical use.")
-    if low:
+    warnings.append(f"Experimental / proposed component ({spec.dataset_context}). Not validated for clinical use.")
+    if unfamiliar:
+        warnings.append("Unfamiliar image: it looks different from every scan the model was trained on, so the "
+                        "score cannot be trusted. Treat this output as inconclusive.")
+    if confidence < threshold:
         warnings.append(f"Low confidence: {confidence:.0%} is below the {threshold:.0%} threshold. "
                         "Treat this output as inconclusive.")
     warnings.append("Confidence is the model's internal score, not clinical certainty.")
@@ -84,13 +91,14 @@ def run_imaging_pipeline(modality: Modality, files: list[tuple[str, bytes]],
         modality=modality,
         model_name=model.name,
         model_status=model.status,
-        experimental=spec.experimental or model.status == "demo_baseline",
+        experimental=True,
         predicted_class=labels[top],
         class_labels=labels,
         probabilities={lab: round(float(p), 4) for lab, p in zip(labels, probs)},
         confidence=round(confidence, 4),
         confidence_threshold=threshold,
         low_confidence=low,
+        unfamiliar=unfamiliar,
         preprocessing=pre.steps,
         input_summary=summary,
         highlight=highlight,

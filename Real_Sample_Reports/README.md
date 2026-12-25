@@ -38,7 +38,23 @@ InshaSadaf/-Blood-Test-Report-Analyzer, senthamizht/lab-report-data-extraction).
 Byra et al., "Transfer learning with deep CNN for liver steatosis assessment in ultrasound images", IJCARS 2018
 (55 bariatric patients, fat % from liver biopsy). First frame per patient, original pixels, PNG.
 Grades in file names use the standard steatosis scale: normal <5 %, mild 5–33 %, moderate 34–66 %, severe ≥67 %.
+**Training images:** the ten US01–US10 images are from patients used to train the model (US02: validation), so they do not show
+how it works on new patients. The model calls US04 (10 % fat) "normal". For a fair demo use `03_Ultrasound/test_patients/`.
 Mirror used: Derson396/Diagnosis-of-Hepatic-Steatosis-on-Ultrasound-Exams (dataset_liver_bmodes_steatosis_assessment_IJCARS.mat).
+
+### 03_Ultrasound/test_patients (9) – patients the model has never seen
+First frame of each of the nine test patients (same dataset, original grey values stretched to 0–255).
+| File | Label in the dataset | Model output |
+|---|---|---|
+| TEST_patient06_normal.png | normal | normal, 96 % |
+| TEST_patient14_normal.png | normal | normal, 68 % (below the 70 % threshold) |
+| TEST_patient20_fatty.png | fatty liver | fatty liver, 83 % |
+| TEST_patient27_fatty.png | fatty liver | fatty liver, 92 % |
+| TEST_patient32_fatty.png | fatty liver | fatty liver, 83 % |
+| TEST_patient33_fatty.png | fatty liver | fatty liver, 57 % (below the threshold, good for showing an inconclusive result) |
+| TEST_patient42_fatty.png | fatty liver | fatty liver, 84 % |
+| TEST_patient44_fatty.png | fatty liver | fatty liver, 82 % |
+| TEST_patient50_fatty.png | fatty liver | fatty liver, 87 % |
 
 ## 04_CT_Scan (10) – real contrast abdominal/liver CT, DICOM series in ZIP
 - CT01: CHAOS challenge (Kavur et al., 2021) CT patient 1, original anonymised DICOM (mirror: woctezuma/playing-with-simpleitk).

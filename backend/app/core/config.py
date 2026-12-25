@@ -28,7 +28,7 @@ class Settings(BaseSettings):
 
     # Gemini
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.8-flash"
     gemini_timeout_seconds: int = 30
 
     # OCR
@@ -67,7 +67,10 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     s = Settings()
-    if not s.jwt_secret:
-        # Dev convenience: a per-process random secret (tokens reset on restart).
-        s.jwt_secret = secrets.token_urlsafe(48)
+    if not s.jwt_secret or s.jwt_secret.startswith("change-me"):
+        # No real secret configured: make one once and keep it, so logins survive a restart.
+        secret_file = s.storage_path / "jwt_secret.txt"
+        if not secret_file.exists():
+            secret_file.write_text(secrets.token_urlsafe(48))
+        s.jwt_secret = secret_file.read_text()
     return s

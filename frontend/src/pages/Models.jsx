@@ -25,6 +25,8 @@ export default function Models() {
   }, []);
   if (!health) return <div className="page center muted">Loading…</div>;
   const t = rf?.metrics?.test;
+  const cv = rf?.metrics?.cross_validation;
+  const pct = (v) => `${(v * 100).toFixed(1)}%`;
 
   return (
     <div className="page narrow">
@@ -54,6 +56,13 @@ export default function Models() {
               <div className="stat" key={k}><span>{k.replace("_", "-").toUpperCase()}</span><b>{t[k] ?? "—"}</b></div>
             ))}
           </div>
+          {cv && (
+            <p className="muted small">
+              This is one split of a small dataset. Over {cv.folds * cv.repeats} cross-validation runs the accuracy
+              is {pct(cv.accuracy.mean)} ± {pct(cv.accuracy.std)} and the ROC-AUC {cv.roc_auc.mean.toFixed(2)}.
+              Always answering “liver patient” would give {pct(cv.majority_class_accuracy)}.
+            </p>
+          )}
           <h3>Confusion matrix (test, n={t.n})</h3>
           <Confusion cm={t.confusion_matrix} labels={t.confusion_matrix_labels} />
           <h3>Feature importance</h3>

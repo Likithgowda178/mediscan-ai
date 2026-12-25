@@ -1,7 +1,7 @@
 from app.schemas.models import Flag
-from app.services.explanation.safety import contradicts_flag, find_violations
+from app.services.explanation.safety import contradicts_flag, contradicts_summary, find_violations
 from app.services.lab.extraction import Row
-from app.services.lab.parser import parse_rest, parse_rows
+from app.services.lab.parser import find_report_date, parse_date, parse_rest, parse_rows
 from app.services.lab.rules import load_pipeline_config, validate_all
 from app.services.lab.units import normalize_unit
 
@@ -81,3 +81,64 @@ def test_safety_filter():
     assert not find_violations("Bilirubin 1.8 mg/dL is above range; please talk to a doctor.")
     assert contradicts_flag("This is below the normal range.", "HIGH")
     assert not contradicts_flag("This is above the reference range.", "HIGH")
+
+
+def test_safety_filter_blocks_false_reassurance_and_diseases():
+    assert contradicts_flag("Your ALT is within the normal range.", "HIGH")
+    assert contradicts_flag("Your ALT of 78 is normal.", "HIGH")
+    assert contradicts_flag("Your GGT is normal.", "MISSING")
+    assert contradicts_summary("All of your results are within range.", {"HIGH", "WITHIN"})
+    for text in ("This suggests hepatitis or cirrhosis.", "This is consistent with fatty liver disease.",
+                 "You do not need a doctor for this.", "There is nothing to worry about.",
+                 "Consider milk thistle to lower it.", "You may be suffering from jaundice."):
+        assert find_violations(text), text
+
+
+def test_safety_filter_allows_plain_statements():
+    for text, flag in (("You have a high ALT.", "HIGH"), ("This is slightly higher than normal.", "HIGH"),
+                       ("Your value of 30 is not above the range; it is normal.", "WITHIN"),
+                       ("GGT was not found, so it could not be assessed.", "MISSING")):
+        assert not find_violations(text) and not contradicts_flag(text, flag), text
+    assert not contradicts_summary("Not all values are within range.", {"HIGH", "WITHIN"})
+
+
+def test_values_marked_abnormal_are_still_assessed():
+    # the unit is printed after the range, and a marker stands where the unit is expected
+    r = _validate(["ALT (SGPT) 310 High 7 - 56 U/L", "Albumin 2.1 L** 3.5 - 5.0 g/dL",
+                   "A/G Ratio 0.8 Low 1.1 - 2.5"], "lft")
+    assert (r["alt"].value, r["alt"].flag) == (310, Flag.HIGH)
+    assert r["albumin"].flag == Flag.LOW and r["ag_ratio"].flag == Flag.LOW
+    r = _validate(["Platelet Count 150000 Borderline 150000 - 410000 cumm"], "blood_test")
+    assert (r["platelets"].value, r["platelets"].flag) == (150, Flag.WITHIN)
+
+
+def test_unit_spellings():
+    for unit in ("thou/mm3", "10³/µL", "x10^3 / uL", "K/mcL", "10*3/cumm", "10e3/uL"):
+        r = _validate([f"WBC Count 7.8 {unit} 4.0 - 11.0"], "blood_test")
+        assert (r["wbc"].value, r["wbc"].flag) == (7.8, Flag.WITHIN), unit
+    for unit in ("/cmm", "cells/cu.mm", "cumm", "/mm³"):
+        assert _validate([f"WBC Count 7,800 {unit} 4000 - 11000"], "blood_test")["wbc"].value == 7.8, unit
+    assert normalize_unit("U/I") == "u/l"
+
+
+def test_footnotes_and_second_ranges_are_not_read_as_results():
+    r = _validate(["Hemoglobin 02 14.9 g/dL 11.1-15.9", "Monocytes 05 2 - 10 %",
+                   "Neutrophils 73 % 40 - 80 7716 /cmm 2000 - 6700"], "blood_test")
+    assert r["haemoglobin"].value == 14.9
+    assert r["monocytes"].value == 5
+    assert (r["neutrophils"].value, r["neutrophils"].reference_high) == (73, 80)
+    assert parse_rest(" <0.1 mg/dL 0.0 - 0.3")[1:] == (0.1, "mg/dL", 0.0, 0.3)
+
+
+def test_ocr_range_that_lost_its_decimal_point_is_not_used():
+    line = ["Direct Bilirubin 0.5 mg/dL 00 - 03"]
+    assert _validate(line, "lft", conf=0.9)["direct_bilirubin"].flag == Flag.UNREADABLE
+    assert _validate(["Direct Bilirubin 0.5 mg/dL 0.0 - 0.3"], "lft", conf=0.9)["direct_bilirubin"].flag == Flag.HIGH
+
+
+def test_report_dates():
+    assert find_report_date("DOB : 01/01/1970\nReported : 16/5/2023\nCollected : 14/5/2023 11:03") == "14/5/2023"
+    assert find_report_date("Date of Birth: 01/01/1970") is None
+    for printed, iso in (("21-Jan-25", "2025-01-21"), ("20-Feb-2023", "2023-02-20"), ("05/11/2026", "2026-11-05"),
+                         ("01/21/2025", "2025-01-21"), ("2023-05-14", "2023-05-14")):
+        assert parse_date(printed) == iso, printed

@@ -21,17 +21,8 @@ from app.schemas.models import Flag, LabSection, RFPrediction
 log = logging.getLogger(__name__)
 
 MODEL_FILE = "rf_model.joblib"
-# training feature name -> LFT result key
-LAB_FEATURES = {
-    "total_bilirubin": "total_bilirubin",
-    "direct_bilirubin": "direct_bilirubin",
-    "alp": "alp",
-    "alt": "alt",
-    "ast": "ast",
-    "total_protein": "total_protein",
-    "albumin": "albumin",
-    "ag_ratio": "ag_ratio",
-}
+# training features that carry the same name as the LFT result
+LAB_FEATURES = ("total_bilirubin", "direct_bilirubin", "alp", "alt", "ast", "total_protein", "albumin", "ag_ratio")
 REQUIRED_LAB = {"total_bilirubin", "alp", "alt", "ast", "albumin"}
 VALID_FLAGS = {Flag.LOW, Flag.WITHIN, Flag.HIGH}
 
@@ -58,72 +49,84 @@ def rf_status() -> dict:
             "test_metrics": art.get("metrics", {}).get("test")}
 
 
+def _unavailable(reason: str) -> RFPrediction:
+    return RFPrediction(available=False, reason=reason)
+
+
+def _missing_input(selected: list[str], values: dict, age: int | None, sex: str | None) -> str | None:
+    """Why the model cannot run on this report, or None if it can."""
+    need = [label for feat, label, value in (("age", "age", age), ("sex_male", "sex", sex))
+            if feat in selected and value is None]
+    if need:
+        return (f"The structured-marker model needs {' and '.join(need)}. "
+                "Provide them before upload to enable this experimental prediction.")
+    missing = sorted(REQUIRED_LAB - values.keys())
+    if missing:
+        return "Required markers missing or unreadable: " + ", ".join(missing) + ". No values were assumed."
+    return None
+
+
+def _features(values: dict, age: int | None, sex: str | None) -> tuple[dict[str, float], list[str]]:
+    """Model inputs from the report, plus a note if the A/G ratio had to be derived."""
+    feats = {f: float(values[f]) for f in LAB_FEATURES if f in values}
+    if age is not None:
+        feats["age"] = float(age)
+    if sex is not None:
+        feats["sex_male"] = float(sex == "male")
+    if "ag_ratio" not in feats and feats.get("total_protein", 0) > feats["albumin"]:
+        feats["ag_ratio"] = round(feats["albumin"] / (feats["total_protein"] - feats["albumin"]), 3)
+        return feats, ["A/G ratio derived as Albumin / (Total Protein - Albumin)."]
+    return feats, []
+
+
 def predict_from_lab(lab: LabSection, age: int | None, sex: str | None) -> RFPrediction:
     art = load_artifact()
     if art is None:
-        return RFPrediction(available=False, reason="No trained Random Forest model found. "
+        if (get_settings().model_path / MODEL_FILE).exists():
+            return _unavailable("The saved Random Forest could not be loaded. Install the versions in "
+                                "backend/requirements.txt, or run ml_pipelines/random_forest/train_rf.py again.")
+        return _unavailable("No trained Random Forest model found. "
                             "Run ml_pipelines/random_forest/train_rf.py to create one.")
     selected: list[str] = art["selected_features"]
-    need = [label for feat, label, ok in (("age", "age", age is not None),
-                                          ("sex_male", "sex", sex in ("male", "female")))
-            if feat in selected and not ok]
-    if need:
-        return RFPrediction(available=False, reason=f"The structured-marker model needs {' and '.join(need)}. "
-                            "Provide them before upload to enable this experimental prediction.")
-
     values = {r.key: r.value for r in lab.results if r.flag in VALID_FLAGS and r.value is not None}
-    missing_req = sorted(k for k in REQUIRED_LAB if k not in values)
-    if missing_req:
-        return RFPrediction(available=False, reason="Required markers missing or unreadable: "
-                            + ", ".join(missing_req) + ". No values were assumed.")
+    if reason := _missing_input(selected, values, age, sex):
+        return _unavailable(reason)
 
-    warnings: list[str] = []
-    feats: dict[str, float | str] = {}
-    if age is not None:
-        feats["age"] = float(age)
-    if sex in ("male", "female"):
-        feats["sex_male"] = 1.0 if sex == "male" else 0.0
-    for f, key in LAB_FEATURES.items():
-        if key in values:
-            feats[f] = float(values[key])
-    if "ag_ratio" not in feats and "total_protein" in feats and feats["total_protein"] > feats["albumin"]:
-        feats["ag_ratio"] = round(feats["albumin"] / (feats["total_protein"] - feats["albumin"]), 3)
-        warnings.append("A/G ratio derived as Albumin / (Total Protein - Albumin).")
-
-    imputed =[f for f in selected if f not in feats]
+    feats, warnings = _features(values, age, sex)
+    if "synthetic" in art["trained_on"].lower():
+        warnings.insert(0, "This model was trained on SYNTHETIC demo data (no real dataset supplied). "
+                           "Its output demonstrates the pipeline only.")
+    imputed = [f for f in selected if f not in feats]
     if imputed:
         warnings.append("Not in report, filled with the training-set median by the model pipeline: "
                         + ", ".join(imputed) + ".")
-    import pandas as pd
 
-    row = pd.DataFrame([[feats.get(f, np.nan) for f in selected]], columns=selected, dtype=float)
-
-    pipe = art["pipeline"]
-    proba = float(pipe.predict_proba(row)[0][list(pipe.classes_).index(1)])
-    rf = pipe.named_steps["rf"]
-    xt = pipe[:-1].transform(row)
-    votes = np.mean([float(t.predict(xt)[0]) == 1.0 for t in rf.estimators_])
-
+    probability, votes = _ask_trees(art["pipeline"], [feats.get(f, np.nan) for f in selected], selected)
     threshold = get_settings().rf_confidence_threshold
-    conf = max(proba, 1 - proba)
-    low = conf < threshold
-    if low:
-        warnings.append(f"Low confidence ({conf:.0%} < {threshold:.0%}); treat as inconclusive.")
+    confidence = max(probability, 1 - probability)
+    if confidence < threshold:
+        warnings.append(f"Low confidence ({confidence:.0%} < {threshold:.0%}); treat as inconclusive.")
     warnings.append("Experimental model trained on a public dataset label; probability is not a diagnosis.")
-    if "synthetic" in str(art.get("trained_on", "")).lower():
-        warnings.insert(0, "This model was trained on SYNTHETIC demo data (no real dataset supplied). "
-                           "Its output demonstrates the pipeline only.")
 
     return RFPrediction(
         available=True,
-        trained_on=art.get("trained_on"),
-        predicted_label="liver_patient_class" if proba >= 0.5 else "non_liver_patient_class",
-        probability=round(proba, 4),
-        vote_share=round(float(votes), 4),
+        trained_on=art["trained_on"],
+        predicted_label="liver_patient_class" if probability >= 0.5 else "non_liver_patient_class",
+        probability=round(probability, 4),
+        vote_share=round(votes, 4),
         confidence_threshold=threshold,
-        low_confidence=low,
-        features_used={k: (round(v, 3) if isinstance(v, float) else v) for k, v in feats.items()},
+        low_confidence=confidence < threshold,
+        features_used={k: round(v, 3) for k, v in feats.items()},
         imputed_features=imputed,
-        top_feature_importance=art.get("feature_importance", [])[:6],
+        top_feature_importance=art["feature_importance"][:6],
         warnings=warnings,
     )
+
+
+def _ask_trees(pipe, row: list[float], columns: list[str]) -> tuple[float, float]:
+    """Ask each tree once: the mean is the forest's probability, the share above 0.5 is its vote."""
+    import pandas as pd
+
+    filled = pipe[:-1].transform(pd.DataFrame([row], columns=columns, dtype=float)).astype(np.float32)
+    trees = np.array([tree.predict_proba(filled, check_input=False)[0, 1] for tree in pipe[-1].estimators_])
+    return float(trees.mean()), float((trees > 0.5).mean())

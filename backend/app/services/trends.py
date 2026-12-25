@@ -2,22 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from app.schemas.models import Flag
+from app.services.lab.parser import parse_date
 
 VALID = {Flag.LOW.value, Flag.WITHIN.value, Flag.HIGH.value}
-
-
-def _parse_date(s: str | None) -> str | None:
-    if not s:
-        return None
-    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", "%d/%m/%y", "%d %b %Y", "%d %B %Y"):
-        try:
-            return datetime.strptime(s, fmt).date().isoformat()
-        except ValueError:
-            continue
-    return None
 
 
 def available_markers(analyses: list[dict]) -> list[dict]:
@@ -42,8 +30,9 @@ def marker_trend(analyses: list[dict], key: str) -> dict:
             continue
         for r in lab["results"]:
             if r["key"] == key and r["flag"] in VALID:
-                date = _parse_date(lab.get("report_date")) or a["created_at"][:10]
-                points.append({"analysis_id": a["id"], "date": date, "value": r["value"], "unit": r["unit"],
+                printed = parse_date(lab.get("report_date"))
+                points.append({"analysis_id": a["id"], "date": printed or a["created_at"][:10],
+                               "date_source": "report" if printed else "upload", "value": r["value"], "unit": r["unit"],
                                "flag": r["flag"], "reference_low": r.get("reference_low"),
                                "reference_high": r.get("reference_high"), "name": r["name"]})
     points.sort(key=lambda p: p["date"])

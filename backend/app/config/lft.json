@@ -1,11 +1,11 @@
 {
   "pipeline": "lft",
   "title": "Liver Function Test (LFT)",
-  "notes": "Default reference ranges are generic adult ranges used ONLY when the report does not print its own range. Ranges printed on the report always take precedence. Unit conversion keys are in normalized form (lowercase, no spaces, 'u' for micro).",
+  "notes": "Default reference ranges are generic adult ranges used ONLY when the report does not print its own range. Ranges printed on the report always take precedence. Unit conversion keys are in the canonical form of units.py (lowercase, no spaces, 'u' for micro, and cumm / mm3 / mcL written as ul).",
   "tests": {
     "total_bilirubin": {
       "name": "Total Bilirubin",
-      "aliases": ["serum bilirubin total", "bilirubin, total", "bilirubin total", "total bilirubin", "t. bilirubin", "t.bilirubin", "tbil"],
+      "aliases": ["serum bilirubin total", "bilirubin, total", "bilirubin total", "bilirubin (total)", "total bilirubin", "t. bilirubin", "t.bilirubin", "tbil"],
       "unit": "mg/dL",
       "conversions": {"mg/dl": 1, "mg%": 1, "umol/l": 0.05848},
       "default_range": [0.2, 1.2],
@@ -15,7 +15,7 @@
     },
     "direct_bilirubin": {
       "name": "Direct Bilirubin",
-      "aliases": ["bilirubin, direct", "bilirubin direct", "direct bilirubin", "conjugated bilirubin", "d. bilirubin", "d.bilirubin", "dbil"],
+      "aliases": ["bilirubin, direct", "bilirubin direct", "bilirubin (direct)", "direct bilirubin", "conjugated bilirubin", "d. bilirubin", "d.bilirubin", "dbil"],
       "unit": "mg/dL",
       "conversions": {"mg/dl": 1, "mg%": 1, "umol/l": 0.05848},
       "default_range": [0.0, 0.3],
@@ -25,7 +25,7 @@
     },
     "indirect_bilirubin": {
       "name": "Indirect Bilirubin",
-      "aliases": ["bilirubin, indirect", "bilirubin indirect", "indirect bilirubin", "unconjugated bilirubin"],
+      "aliases": ["bilirubin, indirect", "bilirubin indirect", "bilirubin (indirect)", "indirect bilirubin", "unconjugated bilirubin"],
       "unit": "mg/dL",
       "conversions": {"mg/dl": 1, "mg%": 1, "umol/l": 0.05848},
       "default_range": [0.2, 0.9],
@@ -85,7 +85,7 @@
     },
     "total_protein": {
       "name": "Total Protein",
-      "aliases": ["serum total protein", "total proteins", "total protein", "protein total", "protein, total"],
+      "aliases": ["serum total protein", "serum protein", "total proteins", "total protein", "protein total", "protein, total"],
       "unit": "g/dL",
       "conversions": {"g/dl": 1, "gm/dl": 1, "gms/dl": 1, "g/l": 0.1},
       "default_range": [6.0, 8.3],
@@ -105,7 +105,7 @@
     },
     "ag_ratio": {
       "name": "A/G Ratio",
-      "aliases": ["albumin/globulin ratio", "albumin globulin ratio", "a/g ratio", "a:g ratio", "a / g ratio"],
+      "aliases": ["albumin/globulin ratio", "albumin / globulin ratio", "albumin globulin ratio", "albumin:globulin ratio", "a/g ratio", "a:g ratio", "a / g ratio", "a : g ratio"],
       "unit": "ratio",
       "conversions": {"": 1, "ratio": 1},
       "default_range": [1.1, 2.5],

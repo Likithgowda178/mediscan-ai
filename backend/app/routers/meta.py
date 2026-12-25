@@ -11,74 +11,39 @@ from app.schemas.models import DISCLAIMER, Category, Modality
 from app.services.file_validation import ALLOWED
 from app.services.imaging.models import SPECS, model_status
 from app.services.lab.extraction import available_ocr_engines
-from app.services.lab.rules import load_pipeline_config
-from app.services.rf.predictor import rf_status
+from app.services.rf.predictor import load_artifact, rf_status
 
 router = APIRouter(prefix="/api", tags=["meta"])
 
 
+_LAB_METHOD = "OCR + rule-based validation"
+# (category, modality, label, description), in pipeline order 1 to 5
+_OPTIONS = [
+    (Category.BLOOD_TEST, None, "Blood Test", "CBC-style lab report: Haemoglobin, WBC, Platelets and more."),
+    (Category.LFT, None, "Liver Function Test", "ALT, AST, ALP, GGT, Bilirubin (total/direct), Albumin."),
+    (Category.IMAGING, Modality.ULTRASOUND, "Ultrasound", "B-mode liver ultrasound image (normal vs fatty liver)."),
+    (Category.IMAGING, Modality.CT, "CT Scan", "Abdominal CT slice image or DICOM series (experimental lesion screen)."),
+    (Category.IMAGING, Modality.MRI, "MRI Scan", "Abdominal MRI slice image or DICOM series, T1/T2 (experimental)."),
+]
+
+
 @router.get("/meta/categories")
 def categories():
-    lab_info = {}
-    for key in ("blood_test", "lft"):
-        cfg = load_pipeline_config(key)
-        lab_info[key] = {
-            "title": cfg["title"],
-            "tests": [{"key": k, "name": t["name"], "unit": t["unit"], "core": t.get("core", False)}
-                      for k, t in cfg["tests"].items()],
-        }
-    modality_label = {"ultrasound": "Ultrasound", "ct": "CT Scan", "mri": "MRI Scan"}
-    modality_desc = {
-        "ultrasound": "B-mode liver ultrasound image (normal vs fatty liver).",
-        "ct": "Abdominal CT slice image or DICOM series (experimental lesion screen).",
-        "mri": "Abdominal MRI slice image or DICOM series, T1/T2 (experimental).",
-    }
-    # The five analysis options shown on the selection screen, one per dedicated pipeline.
-    options = [
-        {"id": "blood_test", "category": Category.BLOOD_TEST.value, "modality": None,
-         "label": "Blood Test", "pipeline": "Pipeline 1", "kind": "Lab report",
-         "description": "CBC-style lab report: Haemoglobin, WBC, Platelets and more.",
-         "extensions": sorted(ALLOWED[(Category.BLOOD_TEST, None)]), "experimental": False,
-         "multi_file": False, "method": "OCR + rule-based validation"},
-        {"id": "lft", "category": Category.LFT.value, "modality": None,
-         "label": "Liver Function Test", "pipeline": "Pipeline 2", "kind": "Lab report",
-         "description": "ALT, AST, ALP, GGT, Bilirubin (total/direct), Albumin.",
-         "extensions": sorted(ALLOWED[(Category.LFT, None)]), "experimental": False,
-         "multi_file": False, "method": "OCR + rule-based validation"},
-    ]
-    for n, m in enumerate(Modality, start=3):
+    """The five analysis options shown on the selection screen, one per dedicated pipeline."""
+    options = []
+    for n, (category, modality, label, description) in enumerate(_OPTIONS, start=1):
+        dicom = modality in (Modality.CT, Modality.MRI)
         options.append({
-            "id": m.value, "category": Category.IMAGING.value, "modality": m.value,
-            "label": modality_label[m.value], "pipeline": f"Pipeline {n}",
-            "kind": "Image" if m == Modality.ULTRASOUND else "Image / DICOM",
-            "description": modality_desc[m.value],
-            "extensions": sorted(ALLOWED[(Category.IMAGING, m)]),
-            "experimental": SPECS[m].experimental, "multi_file": m != Modality.ULTRASOUND,
-            "method": SPECS[m].display_name,
+            "id": (modality or category).value, "category": category.value,
+            "modality": modality.value if modality else None,
+            "label": label, "pipeline": f"Pipeline {n}",
+            "kind": "Lab report" if modality is None else "Image / DICOM" if dicom else "Image",
+            "description": description,
+            "extensions": sorted(ALLOWED[(category, modality)]),
+            "experimental": modality is not None, "multi_file": dicom,
+            "method": SPECS[modality].display_name if modality else _LAB_METHOD,
         })
-    return {
-        "options": options,
-        "categories": [
-            {"id": Category.BLOOD_TEST.value, "label": "Blood Test", "pipeline": "Pipeline 1",
-             "description": "CBC-style lab report: Haemoglobin, WBC, Platelets and more.",
-             "extensions": sorted(ALLOWED[(Category.BLOOD_TEST, None)]), **lab_info["blood_test"]},
-            {"id": Category.LFT.value, "label": "Liver Function Test", "pipeline": "Pipeline 2",
-             "description": "ALT, AST, ALP, GGT, Bilirubin (total/direct), Albumin.",
-             "extensions": sorted(ALLOWED[(Category.LFT, None)]), **lab_info["lft"]},
-            {"id": Category.IMAGING.value, "label": "Imaging", "pipeline": "Pipelines 3-5",
-             "description": "Ultrasound, CT Scan or MRI Scan — choose the modality next.",
-             "extensions": []},
-        ],
-        "modalities": [
-            {"id": m.value, "label": modality_label[m.value],
-             "extensions": sorted(ALLOWED[(Category.IMAGING, m)]),
-             "experimental": SPECS[m].experimental, "model": SPECS[m].display_name,
-             "classes": list(SPECS[m].labels), "context": SPECS[m].dataset_context,
-             "multi_file": m != Modality.ULTRASOUND}
-            for m in Modality
-        ],
-        "disclaimer": DISCLAIMER,
-    }
+    return {"options": options, "disclaimer": DISCLAIMER}
 
 
 @router.get("/health")
@@ -96,8 +61,6 @@ def health(repo: Repository = Depends(get_repo)):
 
 @router.get("/ml/rf/metrics")
 def rf_metrics(_user: dict = Depends(get_current_user)):
-    from app.services.rf.predictor import load_artifact
-
     art = load_artifact()
     if not art:
         return {"available": False}

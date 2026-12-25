@@ -21,9 +21,7 @@ HIGHLIGHT_FILE = "highlight.png"
 
 
 def user_upload_dir(user_id: str, analysis_id: str) -> Path:
-    d = get_settings().storage_path / "uploads" / user_id / analysis_id
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return get_settings().storage_path / "uploads" / user_id / analysis_id
 
 
 def run_analysis(
@@ -64,6 +62,7 @@ def run_analysis(
 
     analysis_id = uuid.uuid4().hex
     folder = user_upload_dir(user["id"], analysis_id)
+    folder.mkdir(parents=True)
     stored = []
     for i, f in enumerate(files):
         name = f"file_{i:03d}{f.ext}"
@@ -97,6 +96,7 @@ def headline(a: dict) -> str:
         return f"{s['HIGH']} high · {s['LOW']} low · {s['WITHIN']} within · {s['MISSING']} missing"
     if a.get("imaging"):
         im = a["imaging"]
-        tag = " (demo)" if im["model_status"] == "demo_baseline" else ""
+        tag = " (demo)" if im["model_status"] == "demo_baseline" else " (unlike training scans)" \
+            if im.get("unfamiliar") else ""
         return f"{im['predicted_class']} · {im['confidence']:.0%} confidence{tag}"
     return ""

@@ -4,14 +4,16 @@ Steps: load -> clean -> stratified train/val/test split (70/15/15) -> median
 imputation (inside the pipeline, fitted on train only) -> feature selection by
 importance on the training split -> small hyper-parameter search on validation
 -> refit on train+val -> held-out test metrics (accuracy, precision, recall, F1,
-ROC-AUC, confusion matrix) + feature importance.
+ROC-AUC, confusion matrix) + feature importance -> repeated 5-fold cross-validation,
+because one test split of 86 records says little about how good the model really is.
 
 Target = the dataset's own label (ILPD 'Dataset': 1 = liver patient, 2 = not).
 It never uses MediScan's LOW/WITHIN/HIGH flags.
 
 Usage (from project root):
-  backend\\.venv\\Scripts\\python ml_pipelines\\random_forest\\train_rf.py               # synthetic demo data
-  backend\\.venv\\Scripts\\python ml_pipelines\\random_forest\\train_rf.py --data ml_pipelines\\data\\ilpd.csv
+  backend\\.venv\\Scripts\\python ml_pipelines\\random_forest\\train_rf.py
+It uses ml_pipelines/data/ilpd.csv (or the file given with --data). If that is missing, it falls back to
+synthetic demo data, and the app labels the model as synthetic.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, precision_score, recall_score,
                              roc_auc_score)
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import RepeatedStratifiedKFold, cross_validate, train_test_split
 from sklearn.pipeline import Pipeline
 
 HERE = Path(__file__).resolve().parent
@@ -92,14 +94,23 @@ def metrics(y_true, y_pred, y_prob) -> dict:
     }
 
 
+def cross_validation(X, y, params: dict, folds: int = 5, repeats: int = 5) -> dict:
+    scores = cross_validate(make_pipe(**params), X, y, scoring=["accuracy", "f1", "roc_auc"],
+                            cv=RepeatedStratifiedKFold(n_splits=folds, n_repeats=repeats, random_state=SEED))
+    return {"folds": folds, "repeats": repeats, "majority_class_accuracy": round(float(max(y.mean(), 1 - y.mean())), 4),
+            **{m: {"mean": round(float(scores[f"test_{m}"].mean()), 4), "std": round(float(scores[f"test_{m}"].std()), 4)}
+               for m in ("accuracy", "f1", "roc_auc")}}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", help="ILPD CSV. Omitted -> synthetic demo data is generated.")
+    ap.add_argument("--data", help="ILPD CSV (default: ml_pipelines/data/ilpd.csv if it exists, else synthetic data)")
     ap.add_argument("--out", default=str(ROOT_ML / "artifacts"))
     args = ap.parse_args()
 
-    if args.data:
-        data_path, trained_on = Path(args.data), f"ILPD file: {Path(args.data).name}"
+    data_path = Path(args.data) if args.data else ROOT_ML / "data" / "ilpd.csv"
+    if args.data or data_path.exists():
+        trained_on = f"ILPD file: {data_path.name}"
     else:
         from make_synthetic_ilpd import make
 
@@ -107,7 +118,7 @@ def main() -> None:
         data_path.parent.mkdir(parents=True, exist_ok=True)
         make().to_csv(data_path, index=False)
         trained_on = "SYNTHETIC ILPD-structured demo data (not real patients)"
-        print("No --data given: using SYNTHETIC demo data. Metrics below are NOT meaningful.\n")
+        print("No ILPD file found: using SYNTHETIC demo data. Metrics below are NOT meaningful.\n")
 
     X, y, clean_report = clean(load_ilpd(data_path))
 
@@ -148,7 +159,8 @@ def main() -> None:
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    all_metrics = {"validation": val_metrics, "test": test_metrics, "best_params": best,
+    all_metrics = {"validation": val_metrics, "test": test_metrics,
+                   "cross_validation": cross_validation(X[selected], y, best), "best_params": best,
                    "split": {"train": len(X_train), "validation": len(X_val), "test": len(X_test)},
                    "cleaning": clean_report}
     joblib.dump({"pipeline": final, "selected_features": selected, "feature_importance": fi,
@@ -162,6 +174,7 @@ def main() -> None:
     for k in ("accuracy", "precision", "recall", "f1", "roc_auc"):
         print(f"  {k:10s} {test_metrics[k]}")
     print(f"  confusion  {test_metrics['confusion_matrix']}  (rows=true, cols=pred; [non, patient])")
+    print(f"  5x5 cross-validation: {json.dumps(all_metrics['cross_validation'])}")
     print(f"\nSaved model -> {out / 'rf_model.joblib'}")
 
 

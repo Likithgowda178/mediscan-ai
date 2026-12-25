@@ -1,7 +1,7 @@
 {
   "pipeline": "blood_test",
   "title": "Blood Test (Complete Blood Count)",
-  "notes": "Default reference ranges are generic adult ranges used ONLY when the report does not print its own range. Ranges printed on the report always take precedence. Unit conversion keys are in normalized form (lowercase, no spaces, 'u' for micro).",
+  "notes": "Default reference ranges are generic adult ranges used ONLY when the report does not print its own range. Ranges printed on the report always take precedence. Unit conversion keys are in the canonical form of units.py (lowercase, no spaces, 'u' for micro, and cumm / mm3 / mcL written as ul).",
   "tests": {
     "haemoglobin": {
       "name": "Haemoglobin",
@@ -18,7 +18,7 @@
       "name": "WBC Count (Total Leucocytes)",
       "aliases": ["total wbc count", "total leucocyte count", "total leukocyte count", "white blood cell count", "white blood cells", "wbc count", "wbc", "tlc"],
       "unit": "10^3/uL",
-      "conversions": {"10^3/ul": 1, "10^3/mm3": 1, "10^3/cumm": 1, "k/ul": 1, "thou/ul": 1, "thou/cumm": 1, "10^9/l": 1, "/ul": 0.001, "cells/ul": 0.001, "/cumm": 0.001, "cells/cumm": 0.001, "/mm3": 0.001, "cells/mm3": 0.001},
+      "conversions": {"10^3/ul": 1, "k/ul": 1, "thou/ul": 1, "10^9/l": 1, "/ul": 0.001, "ul": 0.001, "cells/ul": 0.001},
       "default_range": [4.0, 11.0],
       "plausible": [0.1, 200],
       "core": true,
@@ -28,7 +28,7 @@
       "name": "Platelet Count",
       "aliases": ["platelet count", "platelets", "plt"],
       "unit": "10^3/uL",
-      "conversions": {"10^3/ul": 1, "10^3/mm3": 1, "10^3/cumm": 1, "k/ul": 1, "thou/ul": 1, "10^9/l": 1, "lakhs/cumm": 100, "lakh/cumm": 100, "lakhs/mm3": 100, "/ul": 0.001, "cells/ul": 0.001, "/cumm": 0.001, "cells/cumm": 0.001, "/mm3": 0.001},
+      "conversions": {"10^3/ul": 1, "k/ul": 1, "thou/ul": 1, "10^9/l": 1, "lakhs/ul": 100, "lakh/ul": 100, "/ul": 0.001, "ul": 0.001, "cells/ul": 0.001},
       "default_range": [150, 410],
       "plausible": [1, 2000],
       "core": true,
@@ -38,7 +38,7 @@
       "name": "RBC Count",
       "aliases": ["total rbc count", "red blood cell count", "erythrocyte count", "rbc count", "rbc"],
       "unit": "10^6/uL",
-      "conversions": {"10^6/ul": 1, "10^6/mm3": 1, "10^6/cumm": 1, "million/ul": 1, "million/cumm": 1, "mill/cumm": 1, "mil/ul": 1, "m/ul": 1, "10^12/l": 1},
+      "conversions": {"10^6/ul": 1, "million/ul": 1, "millions/ul": 1, "mill/ul": 1, "mil/ul": 1, "m/ul": 1, "10^12/l": 1},
       "default_range": [4.0, 5.9],
       "default_range_by_sex": {"male": [4.5, 5.9], "female": [4.0, 5.2]},
       "plausible": [0.5, 10],
@@ -57,7 +57,7 @@
     },
     "mcv": {
       "name": "MCV",
-      "aliases": ["mean corpuscular volume", "mcv"],
+      "aliases": ["mean corpuscular volume", "mean cell volume", "mcv"],
       "unit": "fL",
       "conversions": {"fl": 1},
       "default_range": [80, 100],
@@ -67,7 +67,7 @@
     },
     "mch": {
       "name": "MCH",
-      "aliases": ["mean corpuscular hemoglobin", "mean corpuscular haemoglobin", "mch"],
+      "aliases": ["mean corpuscular hemoglobin", "mean corpuscular haemoglobin", "mean corp. hemoglobin", "mean corp. haemoglobin", "mean cell hemoglobin", "mean cell haemoglobin", "mch"],
       "unit": "pg",
       "conversions": {"pg": 1},
       "default_range": [27, 33],
@@ -77,7 +77,7 @@
     },
     "mchc": {
       "name": "MCHC",
-      "aliases": ["mean corpuscular hemoglobin concentration", "mean corpuscular haemoglobin concentration", "mchc"],
+      "aliases": ["mean corpuscular hemoglobin concentration", "mean corpuscular haemoglobin concentration", "mean corpuscular hemoglobin conc", "mean corpuscular haemoglobin conc", "mean cell hemoglobin concentration", "mean cell haemoglobin concentration", "mean cell hemoglobin con", "mean cell haemoglobin con", "mean cell hb conc", "mchc"],
       "unit": "g/dL",
       "conversions": {"g/dl": 1, "gm/dl": 1, "g/l": 0.1, "%": 1},
       "default_range": [32, 36],
@@ -107,7 +107,7 @@
     },
     "lymphocytes": {
       "name": "Lymphocytes",
-      "aliases": ["lymphocytes", "lymphocyte"],
+      "aliases": ["lymphocytes", "lymphocyte", "lymphs"],
       "unit": "%",
       "conversions": {"%": 1},
       "default_range": [20, 40],
@@ -127,7 +127,7 @@
     },
     "eosinophils": {
       "name": "Eosinophils",
-      "aliases": ["eosinophils", "eosinophil"],
+      "aliases": ["eosinophils", "eosinophil", "eos"],
       "unit": "%",
       "conversions": {"%": 1},
       "default_range": [1, 6],
@@ -137,7 +137,7 @@
     },
     "basophils": {
       "name": "Basophils",
-      "aliases": ["basophils", "basophil"],
+      "aliases": ["basophils", "basophil", "basos"],
       "unit": "%",
       "conversions": {"%": 1},
       "default_range": [0, 2],

@@ -122,6 +122,7 @@ class ImagingResult(BaseModel):
     confidence: float
     confidence_threshold: float
     low_confidence: bool
+    unfamiliar: bool = False          # unlike the images the model was trained on
     preprocessing: list[str]
     input_summary: dict
     highlight: ImagingHighlight | None = None
@@ -141,7 +142,7 @@ class RFPrediction(BaseModel):
     vote_share: float | None = None
     confidence_threshold: float | None = None
     low_confidence: bool | None = None
-    features_used: dict[str, float | str] = {}
+    features_used: dict[str, float] = {}
     imputed_features: list[str] = []
     top_feature_importance: list[dict] = []
     warnings: list[str] = []

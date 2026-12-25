@@ -17,7 +17,7 @@ function TrendTooltip({ active, payload }) {
   const m = FLAG_META[p.flag];
   return (
     <div className="chart-tip">
-      <b>{p.date}</b>
+      <b>{p.date}{p.date_source === "upload" ? " (upload date)" : ""}</b>
       <span>{p.value} {p.unit}</span>
       <span className="muted">Range {p.reference_low ?? "—"}–{p.reference_high ?? "—"}</span>
       <span>{m.icon} {m.label}</span>
@@ -81,7 +81,11 @@ function Trends() {
                 activeDot={{ r: 7 }} isAnimationActive={false} />
             </LineChart>
           </ResponsiveContainer>
-          <p className="muted small">{trend.note}</p>
+          <p className="muted small">
+            {trend.note}
+            {trend.points.some((p) => p.date_source === "upload")
+              && " No readable date was found on some reports, so their upload date is used."}
+          </p>
         </figure>
       )}
     </div>

@@ -64,7 +64,7 @@ export default function ImagingCard({ img, analysisId }) {
             <strong>{pretty(img.predicted_class)}</strong>
             <span className="muted small">{img.model_name}</span>
           </div>
-          <ConfidenceMeter value={img.confidence} threshold={img.confidence_threshold} />
+          <ConfidenceMeter value={img.confidence} threshold={img.confidence_threshold} unfamiliar={img.unfamiliar} />
           <div className="prob-list">
             {Object.entries(img.probabilities).map(([k, v]) => (
               <div key={k} className="prob-row">
