@@ -1,0 +1,9 @@
+# Optional heavy dependencies. The app runs without them (safe fallbacks are used).
+#
+# PyTorch: needed to TRAIN the imaging CNNs and to run trained CNN weights at inference.
+#   CPU-only install (smaller):  pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+torch>=2.3
+torchvision>=0.18
+
+# EasyOCR: alternative OCR engine for scanned/image lab reports (pulls in torch).
+easyocr>=1.7

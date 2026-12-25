@@ -1,0 +1,117 @@
+{
+  "pipeline": "lft",
+  "title": "Liver Function Test (LFT)",
+  "notes": "Default reference ranges are generic adult ranges used ONLY when the report does not print its own range. Ranges printed on the report always take precedence. Unit conversion keys are in normalized form (lowercase, no spaces, 'u' for micro).",
+  "tests": {
+    "total_bilirubin": {
+      "name": "Total Bilirubin",
+      "aliases": ["serum bilirubin total", "bilirubin, total", "bilirubin total", "total bilirubin", "t. bilirubin", "t.bilirubin", "tbil"],
+      "unit": "mg/dL",
+      "conversions": {"mg/dl": 1, "mg%": 1, "umol/l": 0.05848},
+      "default_range": [0.2, 1.2],
+      "plausible": [0, 60],
+      "core": true,
+      "description": "Bilirubin is a yellow substance made when red blood cells break down; the liver processes it."
+    },
+    "direct_bilirubin": {
+      "name": "Direct Bilirubin",
+      "aliases": ["bilirubin, direct", "bilirubin direct", "direct bilirubin", "conjugated bilirubin", "d. bilirubin", "d.bilirubin", "dbil"],
+      "unit": "mg/dL",
+      "conversions": {"mg/dl": 1, "mg%": 1, "umol/l": 0.05848},
+      "default_range": [0.0, 0.3],
+      "plausible": [0, 40],
+      "core": true,
+      "description": "Direct (conjugated) bilirubin is the form of bilirubin the liver has already processed."
+    },
+    "indirect_bilirubin": {
+      "name": "Indirect Bilirubin",
+      "aliases": ["bilirubin, indirect", "bilirubin indirect", "indirect bilirubin", "unconjugated bilirubin"],
+      "unit": "mg/dL",
+      "conversions": {"mg/dl": 1, "mg%": 1, "umol/l": 0.05848},
+      "default_range": [0.2, 0.9],
+      "plausible": [0, 40],
+      "core": false,
+      "description": "Indirect (unconjugated) bilirubin is the form not yet processed by the liver."
+    },
+    "alt": {
+      "name": "ALT (SGPT)",
+      "aliases": ["alanine aminotransferase", "alanine transaminase", "sgpt", "alt"],
+      "unit": "U/L",
+      "conversions": {"u/l": 1, "iu/l": 1, "ukat/l": 60},
+      "default_range": [7, 56],
+      "plausible": [0, 10000],
+      "core": true,
+      "description": "ALT is an enzyme found mostly in the liver; levels in blood are commonly checked in liver panels."
+    },
+    "ast": {
+      "name": "AST (SGOT)",
+      "aliases": ["aspartate aminotransferase", "aspartate transaminase", "sgot", "ast"],
+      "unit": "U/L",
+      "conversions": {"u/l": 1, "iu/l": 1, "ukat/l": 60},
+      "default_range": [10, 40],
+      "plausible": [0, 10000],
+      "core": true,
+      "description": "AST is an enzyme found in the liver and other organs such as heart and muscle."
+    },
+    "alp": {
+      "name": "Alkaline Phosphatase (ALP)",
+      "aliases": ["alkaline phosphatase", "alk. phosphatase", "alk phosphatase", "alk phos", "alp"],
+      "unit": "U/L",
+      "conversions": {"u/l": 1, "iu/l": 1, "ukat/l": 60},
+      "default_range": [44, 147],
+      "plausible": [0, 5000],
+      "core": true,
+      "description": "ALP is an enzyme found in the liver, bile ducts and bone."
+    },
+    "ggt": {
+      "name": "Gamma GT (GGT)",
+      "aliases": ["gamma glutamyl transpeptidase", "gamma-glutamyl transferase", "gamma glutamyl transferase", "gamma gt", "ggtp", "ggt"],
+      "unit": "U/L",
+      "conversions": {"u/l": 1, "iu/l": 1, "ukat/l": 60},
+      "default_range": [9, 48],
+      "plausible": [0, 5000],
+      "core": true,
+      "description": "GGT is an enzyme found mainly in the liver and bile ducts."
+    },
+    "albumin": {
+      "name": "Albumin",
+      "aliases": ["serum albumin", "albumin"],
+      "unit": "g/dL",
+      "conversions": {"g/dl": 1, "gm/dl": 1, "gms/dl": 1, "g/l": 0.1},
+      "default_range": [3.5, 5.0],
+      "plausible": [0.5, 7],
+      "core": true,
+      "description": "Albumin is the main protein made by the liver; it helps keep fluid in blood vessels."
+    },
+    "total_protein": {
+      "name": "Total Protein",
+      "aliases": ["serum total protein", "total proteins", "total protein", "protein total", "protein, total"],
+      "unit": "g/dL",
+      "conversions": {"g/dl": 1, "gm/dl": 1, "gms/dl": 1, "g/l": 0.1},
+      "default_range": [6.0, 8.3],
+      "plausible": [2, 14],
+      "core": false,
+      "description": "Total protein measures albumin plus globulins in the blood."
+    },
+    "globulin": {
+      "name": "Globulin",
+      "aliases": ["serum globulin", "globulin"],
+      "unit": "g/dL",
+      "conversions": {"g/dl": 1, "gm/dl": 1, "gms/dl": 1, "g/l": 0.1},
+      "default_range": [2.0, 3.5],
+      "plausible": [0.5, 10],
+      "core": false,
+      "description": "Globulins are a group of blood proteins that include antibodies."
+    },
+    "ag_ratio": {
+      "name": "A/G Ratio",
+      "aliases": ["albumin/globulin ratio", "albumin globulin ratio", "a/g ratio", "a:g ratio", "a / g ratio"],
+      "unit": "ratio",
+      "conversions": {"": 1, "ratio": 1},
+      "default_range": [1.1, 2.5],
+      "plausible": [0.1, 10],
+      "core": false,
+      "description": "The A/G ratio compares the amount of albumin with the amount of globulin."
+    }
+  }
+}
