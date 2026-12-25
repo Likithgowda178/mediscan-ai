@@ -262,8 +262,12 @@ def test_gemini_reply_is_checked(client, auth, monkeypatch):
     """The Gemini path with a stand-in for the API call: good, unsafe, incomplete and failed replies."""
     from app.services.explanation import service
 
+    busy = set()
+
     def explain(edit=lambda reply: reply):
-        def fake(prompt: str) -> str:
+        def fake(prompt: str, model: str) -> str:
+            if model in busy:
+                raise TimeoutError
             facts = json.loads(prompt.split("\n", 1)[1])["lab_results"]
             words = {"HIGH": "is above the range", "LOW": "is below the range", "WITHIN": "is within the range",
                      "MISSING": "was not found"}
@@ -274,15 +278,35 @@ def test_gemini_reply_is_checked(client, auth, monkeypatch):
         return _upload(client, auth, "lft", SAMPLES / "lft_report.pdf").json()["explanation"]
 
     monkeypatch.setattr(get_settings(), "gemini_api_key", "test-key")
+    monkeypatch.setattr(service, "RETRY_PAUSE_SECONDS", 0)
     good = explain()
     assert good["source"] == "gemini" and not good["safety_filtered"]
+
+    busy.add(get_settings().gemini_model)   # overloaded: the backup model answers, and is named
+    stand_in = explain()
+    assert stand_in["source"] == "gemini" and stand_in["model"] == get_settings().gemini_backup_model
+    busy.clear()
 
     unsafe = explain(lambda r: {**r, "items": [{**i, "text": "This is normal."} for i in r["items"]]})
     assert unsafe["source"] == "fallback" and unsafe["safety_filtered"]
     assert explain(lambda r: {**r, "items": r["items"][:-1]})["source"] == "fallback"
     assert explain(lambda r: ["not", "an", "object"])["source"] == "fallback"
 
-    def broken(_prompt):
+    calls = []
+
+    def broken_twice(prompt, model):   # both models fail once: the main model is asked again
+        calls.append(model)
+        if len(calls) <= 2:
+            raise TimeoutError
+        return answer(prompt, model)
+    explain()
+    answer = service._call_gemini
+    monkeypatch.setattr(service, "_call_gemini", broken_twice)
+    again = _upload(client, auth, "lft", SAMPLES / "lft_report.pdf").json()["explanation"]
+    s = get_settings()
+    assert again["source"] == "gemini" and calls == [s.gemini_model, s.gemini_backup_model, s.gemini_model]
+
+    def broken(_prompt, _model):
         raise TimeoutError
     monkeypatch.setattr(service, "_call_gemini", broken)
     failed = _upload(client, auth, "lft", SAMPLES / "lft_report.pdf")

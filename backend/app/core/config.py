@@ -28,8 +28,9 @@ class Settings(BaseSettings):
 
     # Gemini
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.8-flash"
-    gemini_timeout_seconds: int = 30
+    gemini_model: str = "gemini-3.1-flash-lite"   # quick, and rarely rate-limited on the free tier
+    gemini_backup_model: str = "gemini-3.8-flash"   # used when the first one is busy or fails
+    gemini_timeout_seconds: int = 15   # for each try
 
     # Models / thresholds
     model_dir: str = str(BACKEND_DIR / "models")
@@ -39,7 +40,7 @@ class Settings(BaseSettings):
 
     # Uploads
     storage_dir: str = str(BACKEND_DIR / "storage")
-    max_upload_mb: int = 50
+    max_upload_mb: int = 120   # the same limit as the website (api.js) and MAX_PARTS
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

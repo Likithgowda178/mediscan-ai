@@ -24,6 +24,7 @@ _BANNED = [re.compile(p, re.I) for p in (
     # false reassurance
     r"(?:\bno|\bnot|n't) need (?:to (?:see|consult|visit) )?(?:a |your |any )?doctor\b",
     r"\b(?:nothing|no need) to worry\b|\bdon't worry\b",
+    r"\bno (?:\w+ ){0,2}(?:abnormalit(?:y|ies)|problems?|concerns?)\b|\bnothing (?:abnormal|unusual|wrong)\b",
 )]
 
 _STATUS_WORDS = {

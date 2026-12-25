@@ -122,7 +122,7 @@ For more ultrasound pictures use `Real_Sample_Reports/03_Ultrasound/test_patient
 | Feature | Without settings | To change it |
 |---|---|---|
 | Storage | the folder `backend/storage` | set `MONGODB_URI` (Atlas) |
-| Explanations | MediScan's standard wording | set `GEMINI_API_KEY` |
+| Explanations | MediScan's standard wording | set `GEMINI_API_KEY`. If `GEMINI_MODEL` is busy, `GEMINI_BACKUP_MODEL` answers; if both fail, `GEMINI_MODEL` is tried once more, then the standard wording is used |
 | PDF reports, photos and scans of reports | ✅ PyMuPDF, and RapidOCR for pictures (no extra program needed) | — |
 | Random Forest and ultrasound model | ✅ trained on public data | train again, see section 5 |
 | CT and MRI models | **demo formula**, labelled as a demo everywhere | train with `ml_pipelines/imaging` |
@@ -236,7 +236,7 @@ fix the parser, so try new ones as well.
 1. **Selection-first:** the user picks one of five types: Blood Test, LFT, Ultrasound, CT Scan or MRI Scan (Pipelines 1–5). Files are checked by extension *and* content, DICOM series by their Modality tag, and pictures for being a scan at all; mismatches are rejected, never re-routed.
 2. **Deterministic flags:** `value < low → LOW`, `value > high → HIGH`, else `WITHIN`. The printed range wins; a documented default range is used only if none is printed (and labelled "default").
 3. **No guessing:** missing tests → `MISSING`; unparseable or low-OCR-confidence values → `UNREADABLE`; unknown units → `UNSUPPORTED_UNIT`; implausible values, or an OCR-read range far from the usual one (likely a lost decimal point), are not flagged.
-4. **Grounded LLM:** Gemini receives only validated JSON and returns text. Output is rejected (template used instead) if it names a disease, prescribes, mentions dosing, says no doctor is needed, gives a value any status other than its flag, or is incomplete.
+4. **Grounded LLM:** Gemini receives only validated JSON and returns text. Output is rejected (template used instead) if it names a disease, prescribes, mentions dosing, says no doctor is needed or that a scan has no abnormalities, gives a value any status other than its flag, or is incomplete.
 5. **Model honesty:** imaging and RF outputs show confidence against a threshold, low-confidence and unfamiliar-image warnings, experimental tags, and clear demo or synthetic-data labels when no real model is trained. Imaging highlights show what the model reacted to (occlusion sensitivity), never a lesion boundary.
 6. **Disclaimer** on every results page and in every PDF.
 7. **Accounts:** PBKDF2 password hashes, five wrong passwords lock an account for 5 minutes, and uploads are kept in MongoDB, or in `backend/storage/`, which must not be shared or committed.

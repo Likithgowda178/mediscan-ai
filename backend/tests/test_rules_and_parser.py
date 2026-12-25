@@ -90,7 +90,8 @@ def test_safety_filter_blocks_false_reassurance_and_diseases():
     assert contradicts_summary("All of your results are within range.", {"HIGH", "WITHIN"})
     for text in ("This suggests hepatitis or cirrhosis.", "This is consistent with fatty liver disease.",
                  "You do not need a doctor for this.", "There is nothing to worry about.",
-                 "Consider milk thistle to lower it.", "You may be suffering from jaundice."):
+                 "Consider milk thistle to lower it.", "You may be suffering from jaundice.",
+                 "The CT scan analysis indicates no abnormalities were detected."):
         assert find_violations(text), text
 
 

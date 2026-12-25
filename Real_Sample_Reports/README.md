@@ -61,7 +61,7 @@ First frame of each of the nine test patients (same dataset, original grey value
 - CT02–CT10: 3D-IRCADb-01 (IRCAD, Strasbourg) patients 1–9. Source volumes were NIfTI
   (mirror: rekalantar/CT_LiverSegmentation); converted to DICOM (Modality=CT, HU, original spacing) so the app can ingest them.
   Pixel values are unchanged; header tags are generated.
-- Note: CT04 is ~52 MB, just over the default MAX_UPLOAD_MB=50.
+- Note: CT04 is ~52 MB; it needs MAX_UPLOAD_MB above 50 (the default is 120).
 
 ## 05_MRI_Scan (10) – real abdominal MRI, DICOM series in ZIP
 CHAOS challenge MR T2-SPIR series, patients 1, 2, 3, 5, 8, 10, 13, 15, 19, 20 – original anonymised DICOM

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from urllib.request import Request, urlopen
 
 from app.core.config import get_settings
@@ -21,6 +22,7 @@ from app.services.lab.rules import load_pipeline_config
 
 log = logging.getLogger(__name__)
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+RETRY_PAUSE_SECONDS = 2
 
 SYSTEM_INSTRUCTION = """You are the explanation component of MediScan AI, a NON-DIAGNOSTIC health
 information tool. You explain results that have ALREADY been validated by deterministic rules
@@ -31,7 +33,8 @@ and models. Strict rules:
 3. Never diagnose ("you have ..."), never name a disease as the cause, never recommend
    medicines, doses, supplements, or treatments, and never tell the user they don't need a doctor.
 4. Confidence scores are model scores, not clinical certainty. Mention low-confidence,
-   experimental, demo, or synthetic-data warnings when present.
+   experimental, demo, or synthetic-data warnings when present. Never say that a scan shows no
+   abnormalities. If model_status is "demo_baseline", say that the answer has no medical meaning.
 5. Use plain, calm, jargon-free language a non-medical reader understands. 1-3 sentences per item.
 6. Encourage discussing results with a qualified healthcare professional.
 Respond ONLY with JSON: {"summary": str, "items": [{"key": str, "text": str}],
@@ -65,27 +68,44 @@ def _grounding(lab: LabSection | None, pipeline: str | None, imaging: ImagingRes
     return g
 
 
-def _call_gemini(prompt: str) -> str:
+def _call_gemini(prompt: str, model: str) -> str:
     """One plain web request, the same one Google's (large) Python package would send."""
     s = get_settings()
     body = {
         "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+        # "low": rewording checked facts needs little thinking, so there is no reason to wait for more.
+        # Gemini 3 and newer only; older models use thinkingBudget instead.
+        "generationConfig": {"thinkingConfig": {"thinkingLevel": "low"}, "responseMimeType": "application/json"},
     }
-    request = Request(f"{GEMINI_URL}/{s.gemini_model}:generateContent", data=json.dumps(body).encode(),
+    request = Request(f"{GEMINI_URL}/{model}:generateContent", data=json.dumps(body).encode(),
                       headers={"Content-Type": "application/json", "x-goog-api-key": s.gemini_api_key})
     with urlopen(request, timeout=s.gemini_timeout_seconds) as response:
         parts = json.load(response)["candidates"][0]["content"]["parts"]
     return "".join(p.get("text", "") for p in parts if not p.get("thought"))
 
 
-def _ask_gemini(facts: dict) -> dict:
-    """Gemini's reply as plain text fields. Raises on any network problem or malformed reply."""
+def _ask_model(facts: dict, model: str) -> dict:
+    """The model's reply as plain text fields. Raises on any network problem or malformed reply."""
     data = json.loads(_call_gemini("Explain these validated results for the user. Use ONLY this data:\n"
-                                   + json.dumps(facts, indent=1)))
+                                   + json.dumps(facts, indent=1), model))
     return {"items": {str(it["key"]): str(it["text"]).strip() for it in data.get("items") or []},
             **{k: str(data.get(k) or "").strip() for k in ("summary", "imaging_note", "ml_note")}}
+
+
+def _ask_gemini(facts: dict) -> tuple[dict, str]:
+    """(reply, model that wrote it). Tries the main model, the backup, then the main model once more,
+    because most failures (busy, rate limit, slow network) are over in a moment."""
+    s = get_settings()
+    models = [m for m in dict.fromkeys((s.gemini_model, s.gemini_backup_model)) if m]
+    for n, model in enumerate([*models, models[0]] if models else []):
+        if n == len(models):
+            time.sleep(RETRY_PAUSE_SECONDS)
+        try:
+            return _ask_model(facts, model), model
+        except Exception as exc:  # no network, timeout, wrong key or model name, or a malformed reply
+            log.warning("Gemini call failed (%s): %s", model, exc)
+    raise RuntimeError("no Gemini model answered")
 
 
 def _problems(reply: dict, results: dict[str, LabResult], imaging: ImagingResult | None) -> list[str]:
@@ -110,9 +130,8 @@ def generate_explanation(lab: LabSection | None, pipeline: str | None, imaging: 
     if not get_settings().gemini_api_key:
         return template("Template explanation (no Gemini API key configured).")
     try:
-        reply = _ask_gemini(_grounding(lab, pipeline, imaging, rf))
-    except Exception as exc:  # no network, timeout, wrong key or model name, or a malformed reply
-        log.warning("Gemini call failed: %s", exc)
+        reply, model = _ask_gemini(_grounding(lab, pipeline, imaging, rf))
+    except RuntimeError:
         return template("Gemini was unavailable; template explanation used.")
 
     results = {r.key: r for r in lab.results} if lab else {}
@@ -127,7 +146,7 @@ def generate_explanation(lab: LabSection | None, pipeline: str | None, imaging: 
     # Flags and missing notes are attached here, never left to the LLM.
     return Explanation(
         source="gemini",
-        model=get_settings().gemini_model,
+        model=model,
         summary=reply["summary"],
         items=[{"key": k, "name": r.name, "flag": r.flag.value, "text": reply["items"][k]} for k, r in results.items()],
         imaging_note=(reply["imaging_note"] or imaging_note(imaging)) if imaging else None,
